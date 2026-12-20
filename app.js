@@ -1,0 +1,334 @@
+"use strict";
+{
+/* ================= Données de référence ================= */
+const CATS=[["veste","Veste / manteau"],["haut","Haut"],["robe","Robe / combi"],["bas","Bas"],["chaussures","Chaussures"],["accessoire","Accessoire"]];
+const CATN=Object.fromEntries(CATS);
+const CATP={veste:"Vestes & manteaux",haut:"Hauts",robe:"Robes & combis",bas:"Bas",chaussures:"Chaussures",accessoire:"Accessoires"};
+const ORDER=CATS.map(c=>c[0]);
+const LEVELS=[[1,"Sport"],[2,"Décontracté"],[3,"Intermédiaire"],[4,"Habillé"]];
+const WARM=[[1,"Léger"],[2,"Moyen"],[3,"Chaud"]];
+const MOTIFS=[["uni","Uni"],["motif","À motif"]];
+// occasion: [nom, niveau min, niveau max]
+const OCC=[["Quotidien",2,3],["Travail",3,4],["Soirée",3,4],["Rendez-vous",2,4],["Week-end détente",1,2],["Sport",1,1],["Événement chic",4,4]];
+// couleurs nommées : [nom, hex, neutre]
+const PALETTE=[
+["noir","#1b1b1b",1],["anthracite","#3d3d40",1],["gris","#8b8b8e",1],["gris clair","#c9c9cb",1],["blanc","#f4f4f2",1],["écru","#ebe3d1",1],
+["beige","#d6c2a0",1],["camel","#b5824c",1],["marron","#5f3b24",1],["marine","#1f2a46",1],["denim","#4a6587",1],["kaki","#6b6b3b",1],
+["bleu","#2f5fd0",0],["bleu ciel","#91b9e6",0],["turquoise","#26a5a0",0],["vert","#2f8f4e",0],["vert sapin","#1f4a35",0],["jaune","#efc91b",0],
+["moutarde","#c99a1f",0],["orange","#e8732a",0],["rouge","#c62828",0],["bordeaux","#6c1b2b",0],["rose","#f1a0b8",0],["rose vif","#e0407a",0],
+["violet","#6b3fa0",0],["lavande","#b8a6dc",0]];
+
+/* ================= Outils ================= */
+const $=i=>document.getElementById(i);
+const esc=s=>String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const rgb=h=>{h=h.replace("#","");if(h.length===3)h=[...h].map(c=>c+c).join("");const n=parseInt(h,16);return[n>>16&255,n>>8&255,n&255]};
+const hex=([r,g,b])=>"#"+[r,g,b].map(v=>Math.round(Math.max(0,Math.min(255,v))).toString(16).padStart(2,"0")).join("");
+const dist=(a,b)=>{const rm=(a[0]+b[0])/2,dr=a[0]-b[0],dg=a[1]-b[1],db=a[2]-b[2];return Math.sqrt((2+rm/256)*dr*dr+4*dg*dg+(2+(255-rm)/256)*db*db)};
+const PAL=PALETTE.map(([n,h,neu])=>({n,c:rgb(h),neu:!!neu}));
+const nameOf=h=>{const c=rgb(h);let best=PAL[0],bd=1e9;for(const p of PAL){const d=dist(c,p.c);if(d<bd){bd=d;best=p}}return best};
+const hueOf=h=>{const[r,g,b]=rgb(h).map(v=>v/255),mx=Math.max(r,g,b),mn=Math.min(r,g,b),d=mx-mn;if(!d)return 0;let x=mx===r?((g-b)/d)%6:mx===g?(b-r)/d+2:(r-g)/d+4;return(x*60+360)%360};
+const uid=()=>(crypto.randomUUID?crypto.randomUUID():Date.now().toString(36)+Math.random().toString(36).slice(2));
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+const say=t=>{$("msg").textContent=t||""};
+
+/* ================= Stockage (IndexedDB) ================= */
+const dbp=new Promise((ok,ko)=>{const r=indexedDB.open("garderobe",1);r.onupgradeneeded=()=>{const d=r.result;d.createObjectStore("items",{keyPath:"id"});d.createObjectStore("favs",{keyPath:"id"})};r.onsuccess=()=>ok(r.result);r.onerror=()=>ko(r.error)});
+const tx=async(store,mode,fn)=>{const d=await dbp;return new Promise((ok,ko)=>{const t=d.transaction(store,mode),r=fn(t.objectStore(store));t.oncomplete=()=>ok(r&&r.result);t.onerror=()=>ko(t.error)})};
+const getAll=s=>tx(s,"readonly",o=>o.getAll());
+const put=(s,v)=>tx(s,"readwrite",o=>o.put(v));
+const del=(s,id)=>tx(s,"readwrite",o=>o.delete(id));
+if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+
+let items=[],favs=[],looks=[],filter="tout",anchor=null;
+const urls=new Map();
+const src=it=>{if(!urls.has(it.id))urls.set(it.id,URL.createObjectURL(it.photo));return urls.get(it.id)};
+
+/* ================= Photos et couleurs ================= */
+function loadImg(file){return new Promise((ok,ko)=>{const u=URL.createObjectURL(file),i=new Image();i.onload=()=>{ok(i);URL.revokeObjectURL(u)};i.onerror=()=>{ko(new Error("image illisible"));URL.revokeObjectURL(u)};i.src=u})}
+async function prepare(file){
+  const im=await loadImg(file);
+  const s=Math.min(1,1000/Math.max(im.naturalWidth,im.naturalHeight));
+  const c=document.createElement("canvas");c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);
+  const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);
+  const photo=await new Promise(r=>c.toBlob(r,"image/jpeg",.82));
+  return {photo,colors:extract(im)};
+}
+// Couleurs dominantes : on estime le fond à partir des bords, on l'écarte, puis k-moyennes.
+function extract(im){
+  const N=64,c=document.createElement("canvas");c.width=c.height=N;
+  const x=c.getContext("2d",{willReadFrequently:true});x.drawImage(im,0,0,N,N);
+  const d=x.getImageData(0,0,N,N).data,border=[],inner=[];
+  for(let y=0;y<N;y++)for(let i=0;i<N;i++){const k=(y*N+i)*4;if(d[k+3]<128)continue;const p=[d[k],d[k+1],d[k+2]];
+    if(i<3||y<3||i>=N-3||y>=N-3)border.push(p);else if(i>6&&y>6&&i<N-7&&y<N-7)inner.push(p)}
+  const med=ch=>{const v=border.map(p=>p[ch]).sort((a,b)=>a-b);return v[v.length>>1]||255};
+  const bg=[med(0),med(1),med(2)];
+  let pts=inner.filter(p=>dist(p,bg)>70);
+  if(pts.length<inner.length*.08)pts=inner;
+  const K=4;let cent=[];for(let j=0;j<K;j++)cent.push(pts[Math.floor((j+.5)*pts.length/K)]||[128,128,128]);
+  let lab=new Array(pts.length).fill(0);
+  for(let it=0;it<10;it++){
+    const sum=cent.map(()=>[0,0,0,0]);
+    pts.forEach((p,n)=>{let b=0,bd=1e9;cent.forEach((q,j)=>{const dd=dist(p,q);if(dd<bd){bd=dd;b=j}});lab[n]=b;const s=sum[b];s[0]+=p[0];s[1]+=p[1];s[2]+=p[2];s[3]++});
+    cent=cent.map((q,j)=>sum[j][3]?[sum[j][0]/sum[j][3],sum[j][1]/sum[j][3],sum[j][2]/sum[j][3]]:q);
+  }
+  const cnt=cent.map((_,j)=>lab.filter(l=>l===j).length);
+  const out=[];
+  cent.map((q,j)=>({q,n:cnt[j]})).sort((a,b)=>b.n-a.n).forEach(({q,n})=>{
+    if(n<pts.length*.14||out.length>=3)return;
+    if(out.some(o=>nameOf(o).n===nameOf(hex(q)).n||dist(rgb(o),q)<90))return;
+    out.push(hex(q));
+  });
+  return out.length?out:["#888888"];
+}
+
+/* ================= Fiche vêtement (ajout / modification) ================= */
+let queue=[],editing=null,draft=null;
+function chips(el,list,val,multi){
+  el.innerHTML=list.map(([k,l])=>`<button type="button" class="chip" data-v="${esc(k)}" aria-pressed="${multi?val.includes(k):String(val)===String(k)}">${esc(l)}</button>`).join("");
+}
+function drawSheet(){
+  chips($("dCat"),CATS,draft.cat);
+  chips($("dMotif"),MOTIFS,draft.motif);
+  chips($("dLevel"),LEVELS,draft.level);
+  chips($("dWarm"),WARM,draft.warm);
+  $("dColors").innerHTML=draft.colors.map((h,i)=>`<label class="chip sw"><i style="background:${esc(h)}"></i>${esc(nameOf(h).n)}<input type="color" value="${esc(h)}" data-i="${i}" aria-label="Corriger la couleur"></label>${draft.colors.length>1?`<button type="button" class="chip" data-rm="${i}" aria-label="Retirer cette couleur">×</button>`:""}`).join("")+(draft.colors.length<3?`<label class="chip sw">+ couleur<input type="color" value="#888888" data-i="${draft.colors.length}" aria-label="Ajouter une couleur"></label>`:"");
+  $("dSave").disabled=!draft.cat;
+  $("dName").placeholder=autoName(draft)||"Rempli automatiquement";
+}
+function autoName(d){return d.cat?`${CATN[d.cat].split(" /")[0]} ${nameOf(d.colors[0]).n}${d.motif==="motif"?" à motif":""}`:""}
+function openSheet(d,isNew){
+  draft=d;editing=isNew?null:d.id;
+  $("dImg").src=d._url;$("dName").value=d.nom&&d.nom!==autoName(d)?d.nom:"";
+  $("dDel").hidden=$("dLook").hidden=isNew;$("dSkip").hidden=!isNew;
+  $("dQueue").textContent=isNew?(queue.length?`Encore ${queue.length} photo${queue.length>1?"s":""} après celle-ci`:"Nouveau vêtement"):"";
+  drawSheet();if(!$("dlg").open)$("dlg").showModal();
+}
+$("dlg").addEventListener("click",e=>{
+  const b=e.target.closest("button.chip");if(!b||!draft)return;
+  const grp=b.parentElement.id;
+  if(b.dataset.rm!==undefined){draft.colors.splice(+b.dataset.rm,1)}
+  else if(grp==="dCat")draft.cat=b.dataset.v;
+  else if(grp==="dMotif")draft.motif=b.dataset.v;
+  else if(grp==="dLevel")draft.level=+b.dataset.v;
+  else if(grp==="dWarm")draft.warm=+b.dataset.v;
+  drawSheet();
+});
+$("dlg").addEventListener("change",e=>{const i=e.target.dataset.i;if(i===undefined||!draft)return;draft.colors[+i]=e.target.value;drawSheet()});
+async function nextInQueue(){
+  if(!queue.length){if($("dlg").open)$("dlg").close();return}
+  const f=queue.shift();
+  try{
+    const {photo,colors}=await prepare(f);
+    openSheet({id:uid(),photo,colors,cat:"",motif:colors.length>2?"motif":"uni",level:2,warm:2,added:Date.now(),_url:URL.createObjectURL(photo)},true);
+  }catch(e){say("Une photo n'a pas pu être lue. Essaie avec une photo JPEG ou PNG.");nextInQueue()}
+}
+function addFiles(list){
+  const fs=[...list].filter(f=>f.type.startsWith("image/")||/\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
+  if(!fs.length)return;
+  const wasIdle=!queue.length&&!$("dlg").open;queue.push(...fs);tab("closet");
+  if(wasIdle)nextInQueue();else if(draft&&!editing)$("dQueue").textContent=`Encore ${queue.length} photo${queue.length>1?"s":""} après celle-ci`;
+}
+$("dlgForm").addEventListener("submit",async e=>{
+  e.preventDefault();if(!draft||!draft.cat)return;
+  const {_url,...it}=draft;it.nom=$("dName").value.trim().slice(0,60)||autoName(draft);
+  try{await put("items",it)}catch(err){say("Impossible d'enregistrer : la mémoire du téléphone est peut-être pleine.");return}
+  const i=items.findIndex(x=>x.id===it.id);if(i>=0)items[i]=it;else items.unshift(it);
+  if(_url){urls.set(it.id,_url)}
+  render();
+  if(editing){$("dlg").close();draft=null}else nextInQueue();
+});
+$("dSkip").onclick=()=>{if(draft&&draft._url)URL.revokeObjectURL(draft._url);nextInQueue()};
+$("dDel").onclick=async()=>{
+  const id=editing;$("dlg").close();if(!id)return;
+  items=items.filter(x=>x.id!==id);if(urls.has(id)){URL.revokeObjectURL(urls.get(id));urls.delete(id)}
+  render();renderLooks();try{await del("items",id)}catch(e){}
+};
+$("dLook").onclick=()=>{
+  const it=items.find(x=>x.id===editing);$("dlg").close();if(!it)return;
+  anchor=it.id;const n=$("anchorNote");n.hidden=false;n.textContent="Tenues autour de : "+it.nom+" ";
+  const x=document.createElement("button");x.className="chip";x.type="button";x.textContent="Retirer";
+  x.onclick=()=>{anchor=null;n.hidden=true};n.append(x);
+  tab("looks");generate();
+};
+$("dlg").addEventListener("close",()=>{if(!editing&&queue.length===0)draft=null;queue.length&&!$("dlg").open&&(queue=[])});
+
+/* ================= Moteur de tenues ================= */
+const colorInfo=it=>{const h=it.colors[0]||"#888",p=nameOf(h);return{n:p.n,neu:p.neu,hue:hueOf(h),hex:h}};
+function harmony(pieces){
+  const main=pieces.filter(p=>p.cat!=="accessoire");
+  const ci=main.map(colorInfo);
+  const fam=[...new Map(ci.filter(c=>!c.neu).map(c=>[c.n,c])).values()];
+  if(fam.length===0){
+    const ns=new Set(ci.map(c=>c.n));
+    return ns.size===1?{s:2,t:`Total look ${[...ns][0]}`,w:`Une seule couleur de la tête aux pieds : simple, net et très efficace.`}
+      :{s:2.5,t:"Base neutre",w:`Que des couleurs neutres (${[...ns].join(", ")}) : une tenue intemporelle qui ne rate jamais.`};
+  }
+  if(fam.length===1){
+    const n=fam[0].n,k=ci.filter(c=>c.n===n).length;
+    return k>1?{s:2.5,t:`Camaïeu de ${n}`,w:`Le ${n} est repris sur plusieurs pièces et les neutres l'équilibrent : c'est cohérent et réfléchi.`}
+      :{s:3,t:`Touche de ${n}`,w:`Une base neutre avec une seule pièce ${n} qui attire le regard : la règle d'or pour avoir du style sans en faire trop.`};
+  }
+  if(fam.length===2){
+    let d=Math.abs(fam[0].hue-fam[1].hue);d=Math.min(d,360-d);
+    if(d<=40)return{s:2,t:`${fam[0].n} et ${fam[1].n}`,w:`Deux couleurs voisines (${fam[0].n} et ${fam[1].n}) : un accord doux et harmonieux.`};
+    if(d>=150)return{s:1.5,t:`Contraste ${fam[0].n} / ${fam[1].n}`,w:`Deux couleurs complémentaires : un contraste assumé, à porter avec assurance.`};
+    return{s:-2.5,t:"",w:""};
+  }
+  return{s:-5,t:"",w:""};
+}
+function score(pieces,occ,meteo){
+  let s=0;const why=[];
+  const h=harmony(pieces);s+=h.s;if(h.w)why.push(h.w);
+  const motifs=pieces.filter(p=>p.motif==="motif"&&p.cat!=="chaussures"&&p.cat!=="accessoire").length;
+  if(motifs>=2)s-=6;else if(motifs===1){s+=.4;why.push("Une seule pièce à motif, le reste reste calme.")}
+  const lv=pieces.filter(p=>p.cat!=="accessoire").map(p=>p.level),spread=Math.max(...lv)-Math.min(...lv);
+  if(spread>=2)s-=4;else if(spread===0)s+=.8;
+  for(const p of pieces){const d=p.level<occ[1]?occ[1]-p.level:p.level>occ[2]?p.level-occ[2]:0;s-=d*2.2}
+  for(const p of pieces){
+    if(p.cat==="chaussures"||p.cat==="accessoire")continue;
+    if(meteo==="chaud"&&p.warm===3)s-=4;
+    if(meteo==="chaud"&&p.cat==="veste")s-=2;
+    if((meteo==="froid")&&p.warm===1&&p.cat!=="veste")s-=1.2;
+  }
+  const top=pieces.find(p=>p.cat==="haut"),bot=pieces.find(p=>p.cat==="bas");
+  if(top&&bot){const a=rgb(top.colors[0]),b=rgb(bot.colors[0]);const l=c=>.3*c[0]+.59*c[1]+.11*c[2];
+    const dl=Math.abs(l(a)-l(b));if(dl<18&&colorInfo(top).n!==colorInfo(bot).n)s-=1.2;}
+  const acc=pieces.find(p=>p.cat==="accessoire");
+  if(acc){const c=colorInfo(acc);if(c.neu||pieces.some(p=>p!==acc&&colorInfo(p).n===c.n))s+=.3;else s-=1}
+  return{s,why,title:h.t};
+}
+const TIPS={
+  base:["Vérifie que tout est bien repassé : une tenue simple devient élégante quand elle est impeccable.","Accorde la couleur de ta ceinture à celle de tes chaussures."],
+  hautbas:["Rentre légèrement le haut devant (le « french tuck ») pour marquer la taille.","Retrousse un peu les manches : ça donne tout de suite un côté plus naturel.","Si le bas est ample, garde un haut près du corps, et inversement."],
+  robe:["Marque la taille avec une ceinture pour structurer la silhouette.","Des bijoux discrets suffisent : la robe fait déjà la tenue."],
+  veste:["Porte la veste ouverte pour allonger la silhouette.","Pose la veste sur les épaules pour un effet plus soigné."],
+  chaussures:["Des chaussures propres changent tout : un petit coup de chiffon avant de sortir.","Un ourlet qui tombe juste sur la chaussure, ou un léger revers, et c'est parfait."],
+};
+function tipFor(ps){const t=[...TIPS.base];if(ps.some(p=>p.cat==="robe"))t.push(...TIPS.robe,...TIPS.robe);if(ps.some(p=>p.cat==="haut")&&ps.some(p=>p.cat==="bas"))t.push(...TIPS.hautbas,...TIPS.hautbas);if(ps.some(p=>p.cat==="veste"))t.push(...TIPS.veste);if(ps.some(p=>p.cat==="chaussures"))t.push(...TIPS.chaussures);return pick(t)}
+const TITLES={"Quotidien":"au quotidien","Travail":"pour le bureau","Soirée":"pour la soirée","Rendez-vous":"pour un rendez-vous","Week-end détente":"du week-end","Sport":"sport","Événement chic":"chic"};
+
+function generate(){
+  const occ=OCC.find(o=>o[0]===$("occ").value)||OCC[0],meteo=$("meteo").value,n=+$("count").value;
+  const by=c=>items.filter(i=>i.cat===c);
+  const near=list=>list.filter(p=>(p.level>=occ[1]-1&&p.level<=occ[2]+1));
+  let tops=near(by("haut")),bots=near(by("bas")),robes=near(by("robe")),shoes=near(by("chaussures")),vestes=near(by("veste")),accs=by("accessoire");
+  if(!((tops.length&&bots.length)||robes.length)){
+    tops=by("haut");bots=by("bas");robes=by("robe");
+    if(!((tops.length&&bots.length)||robes.length)){say("Ajoute au moins un haut et un bas (ou une robe) pour créer des tenues.");$("looks").innerHTML="";return}
+  }
+  if(!shoes.length)shoes=by("chaussures");
+  if(!vestes.length)vestes=by("veste");
+  if(meteo==="chaud")vestes=[];
+  const needVeste=(meteo==="froid"||meteo==="pluie")&&vestes.length>0;
+  const vOpts=needVeste?vestes:[null,...vestes];
+  const sOpts=shoes.length?shoes:[null];
+  const aOpts=[null,...accs.slice(0,8)];
+  const bases=[...tops.flatMap(t=>bots.map(b=>[t,b])),...robes.map(r=>[r])];
+  let combos=[];
+  for(const b of bases)for(const s of sOpts)for(const v of vOpts)for(const a of aOpts){combos.push([...b,s,v,a].filter(Boolean))}
+  if(anchor)combos=combos.filter(c=>c.some(p=>p.id===anchor));
+  if(combos.length>40000){for(let i=combos.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[combos[i],combos[j]]=[combos[j],combos[i]]}combos.length=40000}
+  const scored=combos.map(ps=>{const r=score(ps,occ,meteo);return{ps,...r,k:r.s+Math.random()*1.3}}).sort((a,b)=>b.k-a.k);
+  const chosen=[],used=new Map();
+  for(const c of scored){
+    if(chosen.length>=n)break;
+    if(c.s<-1.5)break;
+    const core=c.ps.filter(p=>p.cat!=="chaussures"&&p.cat!=="accessoire");
+    if(chosen.some(o=>core.filter(p=>o.ps.includes(p)).length>=Math.min(2,core.length)))continue;
+    if(core.some(p=>(used.get(p.id)||0)>=(anchor===p.id?99:2)))continue;
+    chosen.push(c);core.forEach(p=>used.set(p.id,(used.get(p.id)||0)+1));
+  }
+  looks=chosen.map(c=>({id:uid(),pieces:c.ps.map(p=>p.id),titre:(c.title||"Tenue")+" "+TITLES[occ[0]],pourquoi:c.why.slice(0,2).join(" "),astuce:tipFor(c.ps),occ:occ[0]}));
+  say("");
+  if(!looks.length){$("looks").innerHTML=`<div class="empty"><h2>Pas de tenue réussie possible</h2><p>Avec tes pièces actuelles, rien ne colle assez bien pour cette occasion. Ajoute des basiques neutres (jean, t-shirt blanc, pull gris, baskets blanches) ou change d'occasion.</p></div>`;return}
+  if(looks.length<n)say(`Seulement ${looks.length} tenue${looks.length>1?"s":""} vraiment réussie${looks.length>1?"s":""} avec tes pièces actuelles. Des basiques neutres (jean, t-shirt blanc, pull gris, baskets blanches) en débloqueraient d'autres.`);
+  renderLooks();$("genBtn").textContent="Créer d'autres tenues";
+}
+
+/* ================= Affichage ================= */
+function card(it){
+  return `<button class="item" data-id="${esc(it.id)}"><img src="${src(it)}" alt="${esc(it.nom)}" loading="lazy"><div class="cap"><b>${esc(it.nom)}</b><span>${esc(CATN[it.cat])}</span><div class="dots">${it.colors.map(c=>`<i style="background:${esc(c)}"></i>`).join("")}</div></div></button>`;
+}
+function render(){
+  $("nItems").textContent=items.length?"· "+items.length:"";
+  $("nFavs").textContent=favs.length?"· "+favs.length:"";
+  const cnt={};items.forEach(i=>cnt[i.cat]=(cnt[i.cat]||0)+1);
+  if(filter!=="tout"&&!cnt[filter])filter="tout";
+  $("filters").innerHTML=items.length?[["tout","Tout"],...CATS.filter(c=>cnt[c[0]]).map(([k])=>[k,CATP[k]])].map(([k,l])=>`<button class="chip" data-f="${k}" aria-pressed="${filter===k}">${l}${k!=="tout"?" "+cnt[k]:""}</button>`).join(""):"";
+  $("grid").innerHTML=items.filter(i=>filter==="tout"||i.cat===filter).sort((a,b)=>ORDER.indexOf(a.cat)-ORDER.indexOf(b.cat)||b.added-a.added).map(card).join("");
+  $("empty").hidden=items.length>0;
+  renderFavs();
+}
+const key=l=>[...l.pieces].sort().join("|");
+function lookHTML(l,isFav){
+  const ps=l.pieces.map(id=>items.find(i=>i.id===id)).filter(Boolean).sort((a,b)=>ORDER.indexOf(a.cat)-ORDER.indexOf(b.cat));
+  const saved=favs.some(f=>f.key===key(l));
+  return `<article class="look"><div class="board">${ps.map(p=>`<figure><img src="${src(p)}" alt="${esc(p.nom)}"><figcaption>${esc(p.nom)}</figcaption></figure>`).join("")||'<p class="note">Les pièces de cette tenue ont été supprimées.</p>'}</div>
+  <h3>${esc(l.titre)}</h3><p>${esc(l.pourquoi)}</p>${l.astuce?`<p class="tip">${esc(l.astuce)}</p>`:""}
+  <div class="row">${isFav?`<button class="btn ghost danger" data-unfav="${esc(l.id)}">Retirer</button>`:`<button class="btn${saved?" ghost":""}" data-fav="${esc(l.id)}"${saved?" disabled":""}>${saved?"Gardée":"Garder"}</button>`}</div></article>`;
+}
+function renderLooks(){$("looks").innerHTML=looks.map(l=>lookHTML(l,false)).join("")}
+function renderFavs(){$("favs").innerHTML=favs.slice().sort((a,b)=>b.saved-a.saved).map(l=>lookHTML(l,true)).join("");$("favEmpty").hidden=favs.length>0}
+
+function tab(name){
+  for(const t of["closet","looks","favs"]){$("t-"+t).setAttribute("aria-selected",t===name);$("s-"+t).hidden=t!==name}
+  try{localStorage.setItem("gr-tab",name)}catch(e){}
+}
+for(const t of["closet","looks","favs"])$("t-"+t).onclick=()=>tab(t);
+
+/* ================= Événements ================= */
+$("occ").innerHTML=OCC.map(o=>`<option>${o[0]}</option>`).join("");
+for(const i of["cam","file"])$(i).onchange=e=>{addFiles(e.target.files);e.target.value=""};
+document.addEventListener("dragover",e=>e.preventDefault());
+document.addEventListener("drop",e=>{e.preventDefault();addFiles(e.dataTransfer.files)});
+$("filters").onclick=e=>{const b=e.target.closest("[data-f]");if(b){filter=b.dataset.f;render()}};
+$("grid").onclick=e=>{
+  const b=e.target.closest(".item");if(!b)return;const it=items.find(i=>i.id===b.dataset.id);if(!it)return;
+  openSheet({...it,colors:[...it.colors],_url:src(it)},false);
+};
+$("genForm").onsubmit=e=>{e.preventDefault();generate()};
+document.addEventListener("click",async e=>{
+  const f=e.target.closest("[data-fav]"),u=e.target.closest("[data-unfav]");
+  if(f){const l=looks.find(x=>x.id===f.dataset.fav);if(!l)return;const fav={...l,key:key(l),saved:Date.now()};favs.push(fav);render();renderLooks();put("favs",fav).catch(()=>say("Favori non enregistré."))}
+  if(u){const id=u.dataset.unfav;favs=favs.filter(x=>x.id!==id);render();renderLooks();del("favs",id).catch(()=>{})}
+});
+
+/* ---- Sauvegarde ---- */
+const b64=blob=>new Promise(r=>{const fr=new FileReader();fr.onload=()=>r(fr.result);fr.readAsDataURL(blob)});
+$("exportBtn").onclick=async()=>{
+  $("exportBtn").disabled=true;
+  try{
+    const data={app:"garde-robe",version:1,date:new Date().toISOString(),items:await Promise.all(items.map(async i=>({...i,photo:await b64(i.photo)}))),favs};
+    const blob=new Blob([JSON.stringify(data)],{type:"application/json"}),a=document.createElement("a");
+    const d=new Date();a.href=URL.createObjectURL(blob);a.download=`garde-robe-${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}.json`;
+    document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(a.href),5000);
+    say("Sauvegarde téléchargée. Garde ce fichier en lieu sûr (Drive, e-mail…).");
+  }catch(e){say("La sauvegarde a échoué.")}
+  $("exportBtn").disabled=false;
+};
+$("importFile").onchange=async e=>{
+  const f=e.target.files[0];e.target.value="";if(!f)return;
+  try{
+    const data=JSON.parse(await f.text());if(data.app!=="garde-robe")throw new Error();
+    let n=0;
+    for(const i of data.items||[]){
+      if(!i.id||!i.photo||!ORDER.includes(i.cat))continue;
+      const bin=atob(String(i.photo).split(",")[1]||""),arr=new Uint8Array(bin.length);for(let k=0;k<bin.length;k++)arr[k]=bin.charCodeAt(k);
+      const it={...i,photo:new Blob([arr],{type:"image/jpeg"}),colors:(i.colors||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c))};
+      if(!it.colors.length)it.colors=["#888888"];
+      await put("items",it);n++;
+    }
+    for(const l of data.favs||[])if(l.id&&Array.isArray(l.pieces))await put("favs",l);
+    await load();say(`${n} vêtement${n>1?"s":""} restauré${n>1?"s":""}.`);
+  }catch(err){say("Ce fichier n'est pas une sauvegarde de Ma garde-robe.")}
+};
+
+/* ================= Démarrage ================= */
+async function load(){
+  try{items=await getAll("items");favs=await getAll("favs")}catch(e){say("Le stockage n'est pas disponible dans ce navigateur (navigation privée ?) : rien ne sera gardé.")}
+  render();
+}
+try{const t=localStorage.getItem("gr-tab");if(t)tab(t)}catch(e){}
+load();
+if("serviceWorker" in navigator)addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
+}

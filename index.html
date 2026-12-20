@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Ma garde-robe</title>
+<meta name="description" content="Prends tes vêtements en photo et laisse l'appli composer des tenues assorties.">
+<meta name="theme-color" content="#f6dcd3">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Syne:wght@700;800&family=DM+Sans:opsz,wght@9..40,400;9..40,500;9..40,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <div class="top">
+      <div>
+        <h1>Ma garde-robe</h1>
+        <p class="sub">Prends tes vêtements en photo, l'appli compose des tenues qui vont ensemble.</p>
+      </div>
+      <div class="row">
+        <label class="btn" for="cam">Prendre une photo</label>
+        <label class="btn ghost" for="file">Galerie</label>
+      </div>
+      <input type="file" id="cam" class="fileIn" accept="image/*" capture="environment">
+      <input type="file" id="file" class="fileIn" accept="image/*" multiple>
+    </div>
+    <nav role="tablist">
+      <button role="tab" id="t-closet" aria-selected="true">Garde-robe <span id="nItems"></span></button>
+      <button role="tab" id="t-looks" aria-selected="false">Créer des tenues</button>
+      <button role="tab" id="t-favs" aria-selected="false">Favoris <span id="nFavs"></span></button>
+    </nav>
+  </div>
+</header>
+
+<main class="wrap">
+  <div class="msg" id="msg" role="status"></div>
+
+  <section id="s-closet">
+    <div class="bar" id="filters"></div>
+    <div class="grid" id="grid"></div>
+    <div class="empty" id="empty" hidden>
+      <h2>Ton dressing est vide</h2>
+      <p>Prends en photo chaque vêtement, à plat ou sur un cintre, sur un fond uni et bien éclairé. Une pièce par photo. L'appli repère les couleurs, tu choisis le type de vêtement.</p>
+      <div class="row center">
+        <label class="btn" for="cam">Prendre une photo</label>
+        <label class="btn ghost" for="file">Choisir dans la galerie</label>
+      </div>
+    </div>
+    <details class="tools">
+      <summary>Sauvegarde</summary>
+      <p class="note">Tes vêtements sont gardés sur ce téléphone uniquement. Fais une sauvegarde de temps en temps pour ne rien perdre, ou pour les transférer sur un autre appareil.</p>
+      <div class="row">
+        <button class="btn ghost" id="exportBtn" type="button">Télécharger une sauvegarde</button>
+        <label class="btn ghost" for="importFile">Restaurer une sauvegarde</label>
+        <input type="file" id="importFile" class="fileIn" accept="application/json,.json">
+      </div>
+    </details>
+  </section>
+
+  <section id="s-looks" hidden>
+    <form class="controls" id="genForm">
+      <label>Occasion
+        <select id="occ"></select>
+      </label>
+      <label>Météo
+        <select id="meteo">
+          <option value="doux">Doux (15–22°C)</option>
+          <option value="chaud">Chaud (plus de 22°C)</option>
+          <option value="froid">Froid (moins de 15°C)</option>
+          <option value="pluie">Pluie</option>
+        </select>
+      </label>
+      <label>Nombre de tenues
+        <select id="count"><option>3</option><option selected>4</option><option>6</option></select>
+      </label>
+      <button class="btn" id="genBtn" type="submit">Créer mes tenues</button>
+    </form>
+    <p class="note" id="anchorNote" hidden></p>
+    <div class="looks" id="looks"></div>
+  </section>
+
+  <section id="s-favs" hidden>
+    <div class="looks" id="favs"></div>
+    <div class="empty" id="favEmpty"><h2>Aucun favori</h2><p>Garde les tenues qui te plaisent avec le bouton « Garder » pour les retrouver ici.</p></div>
+  </section>
+</main>
+
+<dialog id="dlg">
+  <form class="dlg" method="dialog" id="dlgForm">
+    <p class="meta" id="dQueue"></p>
+    <img id="dImg" alt="">
+    <fieldset><legend>Type de vêtement</legend><div class="chips" id="dCat"></div></fieldset>
+    <fieldset><legend>Couleurs <span class="meta">(touche une couleur pour la corriger)</span></legend><div class="chips" id="dColors"></div></fieldset>
+    <fieldset><legend>Motif</legend><div class="chips" id="dMotif"></div></fieldset>
+    <fieldset><legend>Style</legend><div class="chips" id="dLevel"></div></fieldset>
+    <fieldset><legend>Chaleur</legend><div class="chips" id="dWarm"></div></fieldset>
+    <label>Nom <span class="meta">(facultatif)</span><input id="dName" autocomplete="off" placeholder="Rempli automatiquement"></label>
+    <div class="row">
+      <button class="btn" id="dSave" value="save">Enregistrer</button>
+      <button class="btn ghost" id="dLook" type="button">Tenue avec cette pièce</button>
+      <button class="btn ghost danger" id="dDel" type="button">Supprimer</button>
+      <button class="btn ghost" id="dSkip" type="button">Ignorer cette photo</button>
+    </div>
+  </form>
+</dialog>
+
+<script src="app.js"></script>
+</body>
+</html>
