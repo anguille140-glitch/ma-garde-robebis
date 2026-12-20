@@ -8,6 +8,14 @@ const isCore=p=>!EXTRA.includes(p.cat)&&p.cat!=="chaussures";
 const CATN=Object.fromEntries(CATS);
 const CATP={chapeau:"Chapeaux & casquettes",veste:"Vestes & manteaux",haut:"Hauts",body:"Bodys",robe:"Robes & combis",bas:"Bas",chaussures:"Chaussures",sac:"Sacs",bijou:"Bijoux",accessoire:"Autres accessoires",sousvet:"Sous-vêtements"};
 const ORDER=CATS.map(c=>c[0]);
+// Sous-types des hauts et des bas : [clé, libellé, style, chaleur, coupe (-1 ajusté, 0 neutre, 1 ample)]
+const SUB={
+  haut:[["tshirt","T-shirt",2,2,0],["debardeur","Débardeur",2,1,-1],["chemise","Chemise",3,2,0],["pull","Pull / sweat",2,3,1]],
+  bas:[["jean","Jean",2,2,0],["droit","Pantalon droit",3,2,0],["large","Pantalon large",3,2,1],["legging","Legging",1,2,-1],["jogging","Jogging",1,2,1],["short","Short",2,1,0],["jupe","Jupe",3,2,0]]};
+const SUBI=Object.fromEntries(Object.values(SUB).flat().map(x=>[x[0],x]));
+const subLabel=k=>SUBI[k]?.[1]||"";
+const fitOf=p=>SUBI[p.sub]?.[4]||0;
+function applySub(it,k){if(!SUBI[k]||!SUB[it.cat]?.some(x=>x[0]===k)){delete it.sub;return}it.sub=k;it.level=SUBI[k][2];it.warm=SUBI[k][3]}
 const LEVELS=[[1,"Sport"],[2,"Décontracté"],[3,"Intermédiaire"],[4,"Habillé"]];
 const WARM=[[1,"Léger"],[2,"Moyen"],[3,"Chaud"]];
 const MOTIFS=[["uni","Uni"],["motif","À motif"]];
@@ -67,10 +75,13 @@ function extract(im){
   const bg=[med(0),med(1),med(2)];
   // seuil adapté au bruit du fond
   const bd=border.map(p=>dist(p,bg)).sort((a,b)=>a-b),th=Math.max(28,Math.min(70,(bd[Math.floor(bd.length*.95)]||20)*1.6));
-  const mask=new Uint8Array(W*H),inner=[];let pts=[];
-  for(let y=0;y<H;y++)for(let i=0;i<W;i++){const k=(y*W+i)*4,p=[d[k],d[k+1],d[k+2]];
-    if(dist(p,bg)>th){mask[y*W+i]=1;pts.push(p)}
+  let mask=new Uint8Array(W*H);const inner=[],all=[];let pts=[];
+  for(let y=0;y<H;y++)for(let i=0;i<W;i++){const k=(y*W+i)*4,p=[d[k],d[k+1],d[k+2]];all.push(p);
+    if(dist(p,bg)>th)mask[y*W+i]=1;
     if(i>W*.1&&y>H*.1&&i<W*.9&&y<H*.9)inner.push(p)}
+  // Fond chargé (rideau, parquet, objets autour) : on garde plutôt les couleurs du centre, rares sur les bords.
+  const seg=segment(all,W,H);if(seg)mask=seg;
+  for(let k=0;k<W*H;k++)if(mask[k])pts.push(all[k]);
   const g=guessCat(mask,W,H);
   if(pts.length<W*H*.005)pts=inner;
   const K=4;let cent=[];for(let j=0;j<K;j++)cent.push(pts[Math.floor((j+.5)*pts.length/K)]||[128,128,128]);
@@ -89,6 +100,31 @@ function extract(im){
   });
   return {colors:out.length?out:["#888888"],cat:g.cat,shape:g.f};
 }
+function segment(P,W,H){
+  const K=5,N=P.length,lum=p=>.3*p[0]+.59*p[1]+.11*p[2];
+  const order=P.map((p,i)=>[lum(p),i]).sort((a,b)=>a[0]-b[0]);
+  let C=[];for(let j=0;j<K;j++)C.push(P[order[Math.floor((j+.5)*N/K)][1]].slice());
+  const lab=new Uint8Array(N);
+  for(let it=0;it<12;it++){
+    const sum=C.map(()=>[0,0,0,0]);
+    for(let n=0;n<N;n++){let b=0,bd=1e9;for(let j=0;j<K;j++){const dd=dist(P[n],C[j]);if(dd<bd){bd=dd;b=j}}lab[n]=b;const q=sum[b];q[0]+=P[n][0];q[1]+=P[n][1];q[2]+=P[n][2];q[3]++}
+    C=C.map((c,j)=>sum[j][3]?[sum[j][0]/sum[j][3],sum[j][1]/sum[j][3],sum[j][2]/sum[j][3]]:c);
+  }
+  const cs=new Array(K).fill(0),bs=new Array(K).fill(0);let cn=0,bn=0;
+  const isC=(x,y)=>Math.abs(x-W/2)<W*.2&&Math.abs(y-H/2)<H*.2,isB=(x,y)=>x<3||y<3||x>=W-3||y>=H-3;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){const l=lab[y*W+x];if(isC(x,y)){cs[l]++;cn++}if(isB(x,y)){bs[l]++;bn++}}
+  const keep=cs.map((c,j)=>c/cn>.08&&bs[j]/bn<c/cn*.6);
+  if(!keep.some(Boolean))return null;
+  let fg=new Uint8Array(N);for(let n=0;n<N;n++)fg[n]=keep[lab[n]]?1:0;
+  const sm=new Uint8Array(N);
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++){let c=0;for(let dy=-1;dy<=1;dy++)for(let dx=-1;dx<=1;dx++){const X=x+dx,Y=y+dy;if(X>=0&&Y>=0&&X<W&&Y<H)c+=fg[Y*W+X]}sm[y*W+x]=c>=5?1:0}
+  // on ne garde que la partie reliée au centre de la photo
+  const out=new Uint8Array(N),q=[];
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(sm[y*W+x]&&isC(x,y)){out[y*W+x]=1;q.push(y*W+x)}
+  while(q.length){const k=q.pop(),x=k%W,y=(k-x)/W;for(const [dx,dy] of[[1,0],[-1,0],[0,1],[0,-1]]){const X=x+dx,Y=y+dy;if(X<0||Y<0||X>=W||Y>=H)continue;const kk=Y*W+X;if(sm[kk]&&!out[kk]){out[kk]=1;q.push(kk)}}}
+  let n=0;for(let k=0;k<N;k++)n+=out[k];
+  return n>N*.03?out:null;
+}
 // Devine le type de vêtement d'après sa silhouette sur le fond.
 function guessCat(m,W,H){
   let x0=W,x1=-1,y0=H,y1=-1,n=0;
@@ -103,12 +139,15 @@ function guessCat(m,W,H){
   const top=Math.max(width(.15),width(.25)),mid=width(.6),low=width(.92);
   // ceinture droite (≈1) pour un bas ; épaules en pente et col (<0,85) pour un haut
   const shoulder=width(.03)/Math.max(.01,width(.2));
-  const f=[Math.log(ar),top,mid,low,legs/6,n/(w*h),Math.min(1.5,shoulder),topSplit?1:0];
+  // évasement (bas plus large que les hanches) et resserrement aux chevilles
+  const flare=low/Math.max(.01,top),cuff=width(.97)/Math.max(.01,width(.8));
+  const sleeveless=width(.04)/Math.max(.01,mid),longSleeve=runs(.6)>=3?1:0;
+  const f=[Math.log(ar),top,mid,low,legs/6,n/(w*h),Math.min(1.5,shoulder),topSplit?1:0,Math.min(1.5,sleeveless),Math.min(2,flare),Math.min(1.5,cuff),longSleeve];
   return {cat:rule(),f};
   function rule(){
   if(ar<.8||(topSplit&&legs>=3&&ar<1.6))return "chaussures";
   if(n<W*H*.1)return "bijou";
-  if(legs>=3&&ar>.8&&runs(.1)===1)return "bas";
+  if(legs>=3&&ar>.8&&runs(.1)===1&&shoulder>.8)return "bas";
   if(top>mid*1.25)return ar>1.22?"veste":"haut";
   if(ar>1.3&&shoulder>.85&&low<=width(.3)*1.15)return "bas";
   if(ar>1.25&&low>width(.3)*1.15)return "robe";
@@ -117,6 +156,36 @@ function guessCat(m,W,H){
   }
 }
 // Apprentissage : on compare la silhouette aux vêtements déjà classés (et corrigés) de la garde-robe.
+const F_LEN=12;
+// Sous-type : règles de forme et de couleur, puis ce que la garde-robe a appris.
+function guessSub(cat,f,hex){
+  if(!SUB[cat])return undefined;
+  if(!f)return SUB[cat][0][0];
+  const [lar,top,mid,low,legs,,,, sleeveless,flare,cuff,longSleeve]=f;
+  if(cat==="haut"){
+    if(sleeveless<.85&&top<=mid*1.1)return "debardeur";
+    if(longSleeve)return "pull";
+    return "tshirt";
+  }
+  if(lar<.14)return "short";
+  if(legs<.3&&flare>1.25&&lar<.45)return "jupe";
+  if(flare>1.2)return "large";
+  if(flare<.75)return "legging";
+  if(cuff<.88)return "jogging";
+  const c=rgb(hex||"#888"),hue=hueOf(hex||"#888"),mx=Math.max(...c),mn=Math.min(...c),sat=mx?(mx-mn)/mx:0;
+  if(hue>=195&&hue<=235&&sat>.15&&sat<.65&&mx<190)return "jean";
+  return "droit";
+}
+function predictSub(cat,f,hex,guess){
+  if(!SUB[cat]||!f)return guess;
+  const v=[...f,...rgb(hex||"#888").map(x=>x/255*.6)];
+  const known=items.filter(i=>i.cat===cat&&i.sub&&Array.isArray(i.shape)&&i.shape.length===f.length);
+  if(known.length<1)return guess;
+  const d=known.map(i=>({c:i.sub,d:Math.hypot(...v.map((x,k)=>x-(k<f.length?i.shape[k]:rgb(i.colors[0])[k-f.length]/255*.6)))})).sort((a,b)=>a.d-b.d);
+  const votes={};for(const x of d.slice(0,3))if(x.d<.4)votes[x.c]=(votes[x.c]||0)+1/(x.d+.05);
+  const best=Object.entries(votes).sort((a,b)=>b[1]-a[1])[0];
+  return best?best[0]:guess;
+}
 function predict(f,guess){
   if(!f)return guess;
   const known=items.filter(i=>Array.isArray(i.shape)&&i.shape.length===f.length);
@@ -134,6 +203,7 @@ function chips(el,list,val,multi){
 }
 function drawSheet(){
   chips($("dCat"),CATS,draft.cat);
+  $("dSubF").hidden=!SUB[draft.cat];if(SUB[draft.cat])chips($("dSub"),SUB[draft.cat],draft.sub||"");
   chips($("dMotif"),MOTIFS,draft.motif);
   chips($("dLevel"),LEVELS,draft.level);
   chips($("dWarm"),WARM,draft.warm);
@@ -141,7 +211,7 @@ function drawSheet(){
   $("dSave").disabled=!draft.cat;
   $("dName").placeholder=autoName(draft)||"Rempli automatiquement";
 }
-function autoName(d){return d.cat?`${d.cat==="accessoire"?"Accessoire":CATN[d.cat].split(" /")[0]} ${nameOf(d.colors[0]).n}${d.motif==="motif"?" à motif":""}`:""}
+function autoName(d){return d.cat?`${d.sub?subLabel(d.sub).split(" /")[0]:d.cat==="accessoire"?"Accessoire":CATN[d.cat].split(" /")[0]} ${nameOf(d.colors[0]).n}${d.motif==="motif"?" à motif":""}`:""}
 function openSheet(d,isNew){
   draft=d;editing=isNew?null:d.id;
   $("dImg").src=d._url;$("dName").value=d.nom&&d.nom!==autoName(d)?d.nom:"";
@@ -153,7 +223,8 @@ $("dlg").addEventListener("click",e=>{
   const b=e.target.closest("button.chip");if(!b||!draft)return;
   const grp=b.parentElement.id;
   if(b.dataset.rm!==undefined){draft.colors.splice(+b.dataset.rm,1)}
-  else if(grp==="dCat")draft.cat=b.dataset.v;
+  else if(grp==="dCat"){draft.cat=b.dataset.v;applySub(draft,SUB[draft.cat]?(SUB[draft.cat].some(x=>x[0]===draft.sub)?draft.sub:guessSub(draft.cat,draft.shape,draft.colors[0])):null)}
+  else if(grp==="dSub")applySub(draft,b.dataset.v);
   else if(grp==="dMotif")draft.motif=b.dataset.v;
   else if(grp==="dLevel")draft.level=+b.dataset.v;
   else if(grp==="dWarm")draft.warm=+b.dataset.v;
@@ -171,6 +242,7 @@ async function addFiles(list){
       const {photo,colors,cat:guess,shape}=await prepare(f);
       const cat=predict(shape,guess);
       const it={id:uid(),photo,colors,cat,shape,motif:colors.length>2?"motif":"uni",level:2,warm:cat==="veste"?3:2,added:Date.now()};
+      applySub(it,predictSub(cat,shape,colors[0],guessSub(cat,shape,colors[0])));
       it.nom=autoName(it);await put("items",it);items.unshift(it);added.push(it);
     }catch(e){}
   }
@@ -183,13 +255,16 @@ function renderNew(){
   const box=$("newBox");
   if(!newly.length){box.hidden=true;return}
   box.hidden=false;
-  box.innerHTML=`<p class="newT">${newly.length>1?newly.length+" vêtements ajoutés":"Ajouté à ta garde-robe"}${anchor?" · tenues avec cette pièce":""}</p>`+newly.map(it=>`<div class="newI"><img src="${src(it)}" alt=""><div><b>${esc(it.nom)}</b><div class="meta">Pas le bon type ? Touche le bon :</div><div class="chips">${CATS.map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nc="${k}" aria-pressed="${it.cat===k}">${esc(l.split(" /")[0])}</button>`).join("")}</div></div></div>`).join("")+(anchor?`<button type="button" class="chip" id="allLooks">Tenues avec toute ma garde-robe</button>`:"");
+  box.innerHTML=`<p class="newT">${newly.length>1?newly.length+" vêtements ajoutés":"Ajouté à ta garde-robe"}${anchor?" · tenues avec cette pièce":""}</p>`+newly.map(it=>`<div class="newI"><img src="${src(it)}" alt=""><div><b>${esc(it.nom)}</b><div class="meta">Pas le bon type ? Touche le bon :</div><div class="chips">${CATS.map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nc="${k}" aria-pressed="${it.cat===k}">${esc(l.split(" /")[0])}</button>`).join("")}</div>${SUB[it.cat]?`<div class="meta" style="margin-top:8px">Plus précisément :</div><div class="chips">${SUB[it.cat].map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nsub="${k}" aria-pressed="${it.sub===k}">${esc(l)}</button>`).join("")}</div>`:""}</div></div>`).join("")+(anchor?`<button type="button" class="chip" id="allLooks">Tenues avec toute ma garde-robe</button>`:"");
 }
 $("newBox").addEventListener("click",async e=>{
   if(e.target.id==="allLooks"){anchor=null;newly=[];renderNew();generate();return}
-  const b=e.target.closest("[data-nc]");if(!b)return;
+  const b=e.target.closest("[data-nc],[data-nsub]");if(!b)return;
   const it=items.find(i=>i.id===b.dataset.nid);if(!it)return;
-  const auto=it.nom===autoName(it);it.cat=b.dataset.nc;if(auto)it.nom=autoName(it);it.warm=it.cat==="veste"?3:2;
+  const auto=it.nom===autoName(it);
+  if(b.dataset.nsub){applySub(it,b.dataset.nsub)}
+  else{it.cat=b.dataset.nc;it.warm=it.cat==="veste"?3:2;it.level=2;applySub(it,SUB[it.cat]?predictSub(it.cat,it.shape,it.colors[0],guessSub(it.cat,it.shape,it.colors[0])):null)}
+  if(auto)it.nom=autoName(it);
   newly=newly.map(x=>x.id===it.id?it:x);
   render();renderNew();generate();put("items",it).catch(()=>say("Modification non enregistrée."));
 });
@@ -264,6 +339,18 @@ function score(pieces,occ,meteo){
     if(meteo==="chaud"&&p.cat==="veste")s-=2;
     if((meteo==="froid")&&p.warm===1&&p.cat!=="veste")s-=1.2;
   }
+  {const t=pieces.find(p=>p.cat==="haut"||p.cat==="body"),b=pieces.find(p=>p.cat==="bas"),hasV=pieces.some(p=>p.cat==="veste");
+   if(t&&b){const ft=fitOf(t),fb=fitOf(b);
+     if(ft===1&&fb===1)s-=1.2;
+     if(ft*fb===-1){s+=.6;why.push(fb===1?`${subLabel(b.sub)} avec un haut près du corps : la silhouette est équilibrée.`:`Haut ample sur un bas ajusté : la silhouette est équilibrée.`)}
+     if((b.sub==="jogging"||b.sub==="legging")&&t.sub==="chemise")s-=2.5;
+     if(b.sub==="legging"&&t.sub==="debardeur"&&occ[0]!=="Sport")s-=1;
+     if(b.sub==="jean"&&t.sub==="chemise")s+=.4;}
+   for(const p of pieces){
+     if(meteo==="froid"&&p.sub==="short")s-=3;
+     if(meteo==="froid"&&p.sub==="debardeur"&&!hasV)s-=2.5;
+     if(meteo==="chaud"&&p.sub==="pull")s-=2;
+   }}
   const top=pieces.find(p=>p.cat==="haut"||p.cat==="body"),bot=pieces.find(p=>p.cat==="bas");
   if(top&&bot){const a=rgb(top.colors[0]),b=rgb(bot.colors[0]);const l=c=>.3*c[0]+.59*c[1]+.11*c[2];
     const dl=Math.abs(l(a)-l(b));if(dl<18&&colorInfo(top).n!==colorInfo(bot).n)s-=1.2;}
@@ -296,6 +383,7 @@ function addExtras(ps,occ,meteo,usedX){
   }
   return out;
 }
+const SUBTIPS={jean:"Un jean brut ou foncé fait plus soigné qu'un jean délavé.",large:"Avec un pantalon large, rentre le haut pour marquer la taille.",legging:"Avec un legging, un haut un peu long qui couvre les hanches est plus élégant.",jogging:"Un jogging se porte avec des baskets propres : c'est ce qui le rend stylé.",droit:"Le pantalon droit doit tomber juste sur la chaussure.",chemise:"Ouvre le dernier bouton du col et retrousse les manches pour un côté plus naturel.",debardeur:"Un débardeur se porte bien avec une chemise ouverte par-dessus.",short:"Avec un short, garde des chaussures simples et légères.",jupe:"Accorde la longueur de la jupe avec la hauteur des chaussures."};
 const TIPS={
   base:["Vérifie que tout est bien repassé : une tenue simple devient élégante quand elle est impeccable.","Accorde la couleur de ta ceinture à celle de tes chaussures."],
   hautbas:["Rentre légèrement le haut devant (le « french tuck ») pour marquer la taille.","Retrousse un peu les manches : ça donne tout de suite un côté plus naturel.","Si le bas est ample, garde un haut près du corps, et inversement."],
@@ -303,7 +391,7 @@ const TIPS={
   veste:["Porte la veste ouverte pour allonger la silhouette.","Pose la veste sur les épaules pour un effet plus soigné."],
   chaussures:["Des chaussures propres changent tout : un petit coup de chiffon avant de sortir.","Un ourlet qui tombe juste sur la chaussure, ou un léger revers, et c'est parfait."],
 };
-function tipFor(ps){const t=[...TIPS.base];
+function tipFor(ps){const t=[...TIPS.base];for(const p of ps)if(SUBTIPS[p.sub])t.push(SUBTIPS[p.sub],SUBTIPS[p.sub]);
   if(ps.some(p=>p.cat==="body"))t.push("Le body reste parfaitement rentré : idéal avec un bas taille haute.","Avec un body, la taille est nette : tu peux ajouter une ceinture sans plis.");
   if(ps.some(p=>p.cat==="sousvet"))t.push("Sous un haut clair, un sous-vêtement couleur chair reste invisible, bien plus que du blanc.");
   if(ps.some(p=>p.cat==="bijou"))t.push("Un seul bijou visible suffit souvent : laisse-le respirer.");
@@ -356,7 +444,7 @@ function generate(){
 
 /* ================= Affichage ================= */
 function card(it){
-  return `<button class="item" data-id="${esc(it.id)}"><img src="${src(it)}" alt="${esc(it.nom)}" loading="lazy"><div class="cap"><b>${esc(it.nom)}</b><span>${esc(CATN[it.cat])}</span><div class="dots">${it.colors.map(c=>`<i style="background:${esc(c)}"></i>`).join("")}</div></div></button>`;
+  return `<button class="item" data-id="${esc(it.id)}"><img src="${src(it)}" alt="${esc(it.nom)}" loading="lazy"><div class="cap"><b>${esc(it.nom)}</b><span>${esc(CATN[it.cat])}${it.sub?" · "+esc(subLabel(it.sub)):""}</span><div class="dots">${it.colors.map(c=>`<i style="background:${esc(c)}"></i>`).join("")}</div></div></button>`;
 }
 function render(){
   $("nItems").textContent=items.length?"· "+items.length:"";
@@ -440,8 +528,8 @@ async function load(){
   try{items=await getAll("items");favs=await getAll("favs")}catch(e){say("Le stockage n'est pas disponible dans ce navigateur (navigation privée ?) : rien ne sera gardé.")}
   render();
   // silhouettes des vêtements ajoutés avant l'apprentissage
-  for(const it of items.filter(i=>!i.shape&&i.photo)){
-    try{const im=await loadImg(it.photo);const g=extract(im);it.shape=g.shape||[];await put("items",it)}catch(e){}
+  for(const it of items.filter(i=>(!i.shape||i.shape.length!==F_LEN)&&i.photo)){
+    try{const im=await loadImg(it.photo);const g=extract(im);it.shape=g.shape||[];if(SUB[it.cat]&&!it.sub)it.sub=guessSub(it.cat,g.shape,it.colors[0]);await put("items",it)}catch(e){}
   }
 }
 try{const t=localStorage.getItem("gr-tab");if(t)tab(t)}catch(e){}
