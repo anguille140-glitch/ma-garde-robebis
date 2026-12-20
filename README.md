@@ -13,3 +13,13 @@ Les données restent sur le téléphone (IndexedDB) : chaque personne a sa propr
 
 Settings → Pages → Source : « Deploy from a branch », branche `main`, dossier `/ (root)`.
 Ensuite, ouvre l'adresse sur ton téléphone puis « Ajouter à l'écran d'accueil ».
+
+## IA Claude (facultatif)
+
+Dans l'onglet Garde-robe, section « IA Claude », colle une clé API créée sur console.anthropic.com.
+Claude reconnaît alors chaque photo (type, nom, couleurs, style, chaleur) et compose les tenues lui-même.
+La clé reste dans le navigateur du téléphone (localStorage) et les appels partent directement du téléphone vers l'API.
+C'est payant à l'utilisation : fixe une limite de dépenses dans la Console. Sans clé, ou en cas d'erreur, l'appli revient à ses règles de style.
+
+`vendor/anthropic-sdk.js` est le SDK officiel `@anthropic-ai/sdk` (1.23.0) empaqueté pour le navigateur avec esbuild :
+`npx esbuild entry.js --bundle --format=esm --minify --platform=browser`, où `entry.js` contient `export { default as Anthropic } from "@anthropic-ai/sdk";`.

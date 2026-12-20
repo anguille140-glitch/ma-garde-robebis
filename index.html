@@ -50,6 +50,18 @@
         <label class="btn ghost" for="file">Choisir dans la galerie</label>
       </div>
     </div>
+    <details class="tools" id="aiBox">
+      <summary>IA Claude <span class="meta" id="aiState"></span></summary>
+      <p class="note">Avec une clé API Claude, l'IA reconnaît chaque vêtement (type, couleurs, style) et compose elle-même les tenues. Sans clé, l'appli utilise ses règles de style, gratuitement.</p>
+      <p class="note">Crée ta clé sur console.anthropic.com (rubrique API Keys). C'est payant à l'utilisation : pense à fixer une limite de dépenses dans la Console. La clé reste uniquement sur ce téléphone.</p>
+      <label>Clé API<input id="aiKey" type="password" autocomplete="off" placeholder="sk-ant-…" spellcheck="false"></label>
+      <div class="row" style="margin-top:10px">
+        <button class="btn" id="aiSave" type="button">Enregistrer</button>
+        <button class="btn ghost" id="aiTest" type="button">Tester</button>
+        <button class="btn ghost danger" id="aiDel" type="button">Retirer la clé</button>
+      </div>
+      <p class="note" id="aiMsg" role="status"></p>
+    </details>
     <details class="tools">
       <summary>Sauvegarde</summary>
       <p class="note">Tes vêtements sont gardés sur ce téléphone uniquement. Fais une sauvegarde de temps en temps pour ne rien perdre, ou pour les transférer sur un autre appareil.</p>
