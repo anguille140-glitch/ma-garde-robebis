@@ -51,19 +51,23 @@ async function prepare(file){
   const c=document.createElement("canvas");c.width=Math.round(im.naturalWidth*s);c.height=Math.round(im.naturalHeight*s);
   const x=c.getContext("2d");x.fillStyle="#fff";x.fillRect(0,0,c.width,c.height);x.drawImage(im,0,0,c.width,c.height);
   const photo=await new Promise(r=>c.toBlob(r,"image/jpeg",.82));
-  return {photo,colors:extract(im)};
+  return {photo,...extract(im)};
 }
 // Couleurs dominantes : on estime le fond à partir des bords, on l'écarte, puis k-moyennes.
 function extract(im){
-  const N=64,c=document.createElement("canvas");c.width=c.height=N;
-  const x=c.getContext("2d",{willReadFrequently:true});x.drawImage(im,0,0,N,N);
-  const d=x.getImageData(0,0,N,N).data,border=[],inner=[];
-  for(let y=0;y<N;y++)for(let i=0;i<N;i++){const k=(y*N+i)*4;if(d[k+3]<128)continue;const p=[d[k],d[k+1],d[k+2]];
-    if(i<3||y<3||i>=N-3||y>=N-3)border.push(p);else if(i>6&&y>6&&i<N-7&&y<N-7)inner.push(p)}
-  const med=ch=>{const v=border.map(p=>p[ch]).sort((a,b)=>a-b);return v[v.length>>1]||255};
+  const sc=96/Math.max(im.naturalWidth,im.naturalHeight),W=Math.max(8,Math.round(im.naturalWidth*sc)),H=Math.max(8,Math.round(im.naturalHeight*sc));
+  const c=document.createElement("canvas");c.width=W;c.height=H;
+  const x=c.getContext("2d",{willReadFrequently:true});x.drawImage(im,0,0,W,H);
+  const d=x.getImageData(0,0,W,H).data,border=[];
+  for(let y=0;y<H;y++)for(let i=0;i<W;i++)if(i<3||y<3||i>=W-3||y>=H-3){const k=(y*W+i)*4;border.push([d[k],d[k+1],d[k+2]])}
+  const med=ch=>{const v=border.map(p=>p[ch]).sort((a,b)=>a-b);return v[v.length>>1]??255};
   const bg=[med(0),med(1),med(2)];
-  let pts=inner.filter(p=>dist(p,bg)>70);
-  if(pts.length<inner.length*.08)pts=inner;
+  const mask=new Uint8Array(W*H),inner=[];let pts=[];
+  for(let y=0;y<H;y++)for(let i=0;i<W;i++){const k=(y*W+i)*4,p=[d[k],d[k+1],d[k+2]];
+    if(dist(p,bg)>70){mask[y*W+i]=1;pts.push(p)}
+    if(i>W*.1&&y>H*.1&&i<W*.9&&y<H*.9)inner.push(p)}
+  const cat=guessCat(mask,W,H);
+  if(pts.length<W*H*.04)pts=inner;
   const K=4;let cent=[];for(let j=0;j<K;j++)cent.push(pts[Math.floor((j+.5)*pts.length/K)]||[128,128,128]);
   let lab=new Array(pts.length).fill(0);
   for(let it=0;it<10;it++){
@@ -78,7 +82,26 @@ function extract(im){
     if(out.some(o=>nameOf(o).n===nameOf(hex(q)).n||dist(rgb(o),q)<90))return;
     out.push(hex(q));
   });
-  return out.length?out:["#888888"];
+  return {colors:out.length?out:["#888888"],cat};
+}
+// Devine le type de vêtement d'après sa silhouette sur le fond.
+function guessCat(m,W,H){
+  let x0=W,x1=-1,y0=H,y1=-1,n=0;
+  for(let y=0;y<H;y++)for(let x=0;x<W;x++)if(m[y*W+x]){n++;if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+  if(n<W*H*.04)return "haut";
+  const w=x1-x0+1,h=y1-y0+1,ar=h/w;
+  const row=r=>Math.min(y1,Math.round(y0+r*(h-1)));
+  const width=r=>{const y=row(r);let a=-1,b=-1;for(let x=x0;x<=x1;x++)if(m[y*W+x]){if(a<0)a=x;b=x}return a<0?0:(b-a+1)/w};
+  const runs=r=>{const y=row(r),g=Math.max(2,w*.07);let k=0,on=false,gap=g;for(let x=x0;x<=x1;x++){if(m[y*W+x]){if(!on&&gap>=g)k++;on=true;gap=0}else{on=false;gap++}}return k};
+  let legs=0;for(const r of[.6,.67,.74,.81,.88,.95])if(runs(r)>=2)legs++;
+  const topSplit=runs(.08)>=2&&runs(.3)>=2;
+  if(ar<.8||(topSplit&&legs>=3&&ar<1.6))return "chaussures";
+  if(legs>=4&&ar>1.05)return "bas";
+  const top=Math.max(width(.15),width(.25)),mid=width(.6),low=width(.92);
+  if(top>mid*1.25)return ar>1.22?"veste":"haut";
+  if(ar>1.25&&low>width(.3)*1.15)return "robe";
+  if(ar>1.6)return legs>=2?"bas":"robe";
+  return "haut";
 }
 
 /* ================= Fiche vêtement (ajout / modification) ================= */
@@ -114,6 +137,38 @@ $("dlg").addEventListener("click",e=>{
   drawSheet();
 });
 $("dlg").addEventListener("change",e=>{const i=e.target.dataset.i;if(i===undefined||!draft)return;draft.colors[+i]=e.target.value;drawSheet()});
+let newly=[];
+async function addFiles(list){
+  const fs=[...list].filter(f=>f.type.startsWith("image/")||/\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
+  if(!fs.length)return;
+  say(fs.length>1?`Ajout de ${fs.length} vêtements…`:"Ajout du vêtement…");
+  const added=[];
+  for(const f of fs){
+    try{
+      const {photo,colors,cat}=await prepare(f);
+      const it={id:uid(),photo,colors,cat,motif:colors.length>2?"motif":"uni",level:2,warm:cat==="veste"?3:2,added:Date.now()};
+      it.nom=autoName(it);await put("items",it);items.unshift(it);added.push(it);
+    }catch(e){}
+  }
+  say(added.length<fs.length?"Une photo n'a pas pu être lue. Essaie avec une photo JPEG ou PNG.":"");
+  if(!added.length)return;
+  newly=added;anchor=added.length===1?added[0].id:null;$("anchorNote").hidden=true;
+  render();tab("looks");generate();renderNew();scrollTo({top:0});
+}
+function renderNew(){
+  const box=$("newBox");
+  if(!newly.length){box.hidden=true;return}
+  box.hidden=false;
+  box.innerHTML=`<p class="newT">${newly.length>1?newly.length+" vêtements ajoutés":"Ajouté à ta garde-robe"}${anchor?" · tenues avec cette pièce":""}</p>`+newly.map(it=>`<div class="newI"><img src="${src(it)}" alt=""><div><b>${esc(it.nom)}</b><div class="meta">Pas le bon type ? Touche le bon :</div><div class="chips">${CATS.map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nc="${k}" aria-pressed="${it.cat===k}">${esc(l.split(" /")[0])}</button>`).join("")}</div></div></div>`).join("")+(anchor?`<button type="button" class="chip" id="allLooks">Tenues avec toute ma garde-robe</button>`:"");
+}
+$("newBox").addEventListener("click",async e=>{
+  if(e.target.id==="allLooks"){anchor=null;newly=[];renderNew();generate();return}
+  const b=e.target.closest("[data-nc]");if(!b)return;
+  const it=items.find(i=>i.id===b.dataset.nid);if(!it)return;
+  const auto=it.nom===autoName(it);it.cat=b.dataset.nc;if(auto)it.nom=autoName(it);it.warm=it.cat==="veste"?3:2;
+  newly=newly.map(x=>x.id===it.id?it:x);
+  render();renderNew();generate();put("items",it).catch(()=>say("Modification non enregistrée."));
+});
 async function nextInQueue(){
   if(!queue.length){if($("dlg").open)$("dlg").close();return}
   const f=queue.shift();
@@ -122,12 +177,7 @@ async function nextInQueue(){
     openSheet({id:uid(),photo,colors,cat:"",motif:colors.length>2?"motif":"uni",level:2,warm:2,added:Date.now(),_url:URL.createObjectURL(photo)},true);
   }catch(e){say("Une photo n'a pas pu être lue. Essaie avec une photo JPEG ou PNG.");nextInQueue()}
 }
-function addFiles(list){
-  const fs=[...list].filter(f=>f.type.startsWith("image/")||/\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
-  if(!fs.length)return;
-  const wasIdle=!queue.length&&!$("dlg").open;queue.push(...fs);tab("closet");
-  if(wasIdle)nextInQueue();else if(draft&&!editing)$("dQueue").textContent=`Encore ${queue.length} photo${queue.length>1?"s":""} après celle-ci`;
-}
+
 $("dlgForm").addEventListener("submit",async e=>{
   e.preventDefault();if(!draft||!draft.cat)return;
   const {_url,...it}=draft;it.nom=$("dName").value.trim().slice(0,60)||autoName(draft);
@@ -214,7 +264,7 @@ function generate(){
   let tops=near(by("haut")),bots=near(by("bas")),robes=near(by("robe")),shoes=near(by("chaussures")),vestes=near(by("veste")),accs=by("accessoire");
   if(!((tops.length&&bots.length)||robes.length)){
     tops=by("haut");bots=by("bas");robes=by("robe");
-    if(!((tops.length&&bots.length)||robes.length)){say("Ajoute au moins un haut et un bas (ou une robe) pour créer des tenues.");$("looks").innerHTML="";return}
+    if(!((tops.length&&bots.length)||robes.length)){const miss=!tops.length&&!bots.length?"un haut et un bas":!tops.length?"un haut":"un bas";$("looks").innerHTML=`<div class="empty"><h2>Encore une photo !</h2><p>Pour créer une tenue, il manque ${miss} (ou une robe). Prends-le en photo et les tenues apparaîtront ici.</p></div>`;return}
   }
   if(!shoes.length)shoes=by("chaussures");
   if(!vestes.length)vestes=by("veste");
@@ -234,14 +284,17 @@ function generate(){
     if(chosen.length>=n)break;
     if(c.s<-1.5)break;
     const core=c.ps.filter(p=>p.cat!=="chaussures"&&p.cat!=="accessoire");
-    if(chosen.some(o=>core.filter(p=>o.ps.includes(p)).length>=Math.min(2,core.length)))continue;
+    const free=core.filter(p=>p.id!==anchor);
+    if(chosen.some(o=>free.filter(p=>o.ps.includes(p)).length>=Math.max(1,Math.min(2,free.length))))continue;
     if(core.some(p=>(used.get(p.id)||0)>=(anchor===p.id?99:2)))continue;
     chosen.push(c);core.forEach(p=>used.set(p.id,(used.get(p.id)||0)+1));
   }
-  looks=chosen.map(c=>({id:uid(),pieces:c.ps.map(p=>p.id),titre:(c.title||"Tenue")+" "+TITLES[occ[0]],pourquoi:c.why.slice(0,2).join(" "),astuce:tipFor(c.ps),occ:occ[0]}));
+  const seen={},ALT=["Neutre et efficace","Sobre et soigné","Intemporel","Simple et juste","Classique revisité"];
+  const ttl=t=>{t=t||"Tenue";seen[t]=(seen[t]||0)+1;return seen[t]===1?t:t==="Base neutre"?ALT[(seen[t]-2)%ALT.length]:t+" · version "+seen[t]};
+  looks=chosen.map(c=>({id:uid(),pieces:c.ps.map(p=>p.id),titre:ttl(c.title)+" "+TITLES[occ[0]],pourquoi:c.why.slice(0,2).join(" "),astuce:tipFor(c.ps),occ:occ[0]}));
   say("");
   if(!looks.length){$("looks").innerHTML=`<div class="empty"><h2>Pas de tenue réussie possible</h2><p>Avec tes pièces actuelles, rien ne colle assez bien pour cette occasion. Ajoute des basiques neutres (jean, t-shirt blanc, pull gris, baskets blanches) ou change d'occasion.</p></div>`;return}
-  if(looks.length<n)say(`Seulement ${looks.length} tenue${looks.length>1?"s":""} vraiment réussie${looks.length>1?"s":""} avec tes pièces actuelles. Des basiques neutres (jean, t-shirt blanc, pull gris, baskets blanches) en débloqueraient d'autres.`);
+  if(looks.length<n&&!anchor)say(`Seulement ${looks.length} tenue${looks.length>1?"s":""} vraiment réussie${looks.length>1?"s":""} avec tes pièces actuelles. Des basiques neutres (jean, t-shirt blanc, pull gris, baskets blanches) en débloqueraient d'autres.`);
   renderLooks();$("genBtn").textContent="Créer d'autres tenues";
 }
 
@@ -278,6 +331,9 @@ for(const t of["closet","looks","favs"])$("t-"+t).onclick=()=>tab(t);
 
 /* ================= Événements ================= */
 $("occ").innerHTML=OCC.map(o=>`<option>${o[0]}</option>`).join("");
+{const m=new Date().getMonth();$("meteo").value=m<=1||m===11?"froid":m>=5&&m<=7?"chaud":"doux";
+ try{const o=JSON.parse(localStorage.getItem("gr-opts")||"{}");for(const k of["occ","meteo","count"])if(o[k])$(k).value=o[k]}catch(e){}
+ for(const k of["occ","meteo","count"])$(k).addEventListener("change",()=>{try{localStorage.setItem("gr-opts",JSON.stringify({occ:$("occ").value,meteo:$("meteo").value,count:$("count").value}))}catch(e){}})}
 for(const i of["cam","file"])$(i).onchange=e=>{addFiles(e.target.files);e.target.value=""};
 document.addEventListener("dragover",e=>e.preventDefault());
 document.addEventListener("drop",e=>{e.preventDefault();addFiles(e.dataTransfer.files)});

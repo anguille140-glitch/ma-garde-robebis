@@ -2,7 +2,7 @@
 
 Appli web gratuite, sans IA et qui marche hors ligne : on prend ses vêtements en photo et elle compose des tenues assorties.
 
-- **Ajout** : photo depuis l'appareil photo ou la galerie. L'appli détecte les couleurs, tu choisis le type de vêtement, le motif, le style et la chaleur.
+- **Ajout automatique** : tu prends la photo, l'appli devine le type de vêtement (d'après sa forme) et ses couleurs, l'enregistre et propose tout de suite des tenues avec. Un toucher suffit pour corriger le type.
 - **Tenues** : selon l'occasion et la météo, avec des règles de style (base neutre, 3 couleurs maximum, un seul motif, styles cohérents, adapté à la météo).
 - **Favoris**, et **sauvegarde / restauration** dans un fichier.
 

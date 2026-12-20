@@ -44,7 +44,7 @@
     <div class="grid" id="grid"></div>
     <div class="empty" id="empty" hidden>
       <h2>Ton dressing est vide</h2>
-      <p>Prends en photo chaque vêtement, à plat ou sur un cintre, sur un fond uni et bien éclairé. Une pièce par photo. L'appli repère les couleurs, tu choisis le type de vêtement.</p>
+      <p>Prends en photo chaque vêtement posé à plat sur un fond uni (sol, drap, mur), une pièce par photo. L'appli reconnaît le type et les couleurs, puis te propose directement des tenues.</p>
       <div class="row center">
         <label class="btn" for="cam">Prendre une photo</label>
         <label class="btn ghost" for="file">Choisir dans la galerie</label>
@@ -62,7 +62,10 @@
   </section>
 
   <section id="s-looks" hidden>
-    <form class="controls" id="genForm">
+    <div class="newBox" id="newBox" hidden></div>
+    <p class="note" id="anchorNote" hidden></p>
+    <div class="looks" id="looks"></div>
+    <form class="controls after" id="genForm">
       <label>Occasion
         <select id="occ"></select>
       </label>
@@ -79,8 +82,6 @@
       </label>
       <button class="btn" id="genBtn" type="submit">Créer mes tenues</button>
     </form>
-    <p class="note" id="anchorNote" hidden></p>
-    <div class="looks" id="looks"></div>
   </section>
 
   <section id="s-favs" hidden>
