@@ -143,7 +143,7 @@ $("dlg").addEventListener("click",e=>{
   drawSheet();
 });
 $("dlg").addEventListener("change",e=>{const i=e.target.dataset.i;if(i===undefined||!draft)return;draft.colors[+i]=e.target.value;drawSheet()});
-let newly=[],analysing=false;
+let newly=[];
 async function addFiles(list){
   const fs=[...list].filter(f=>f.type.startsWith("image/")||/\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
   if(!fs.length)return;
@@ -159,19 +159,12 @@ async function addFiles(list){
   say(added.length<fs.length?"Une photo n'a pas pu être lue. Essaie avec une photo JPEG ou PNG.":"");
   if(!added.length)return;
   newly=added;anchor=added.length===1?added[0].id:null;$("anchorNote").hidden=true;
-  render();tab("looks");scrollTo({top:0});
-  if(aiKey()){
-    analysing=true;renderNew();$("looks").innerHTML="";
-    for(const it of added){try{await aiAnalyse(it);await put("items",it)}catch(e){say((e.message||"Analyse impossible.")+" Type deviné d'après la forme : corrige-le si besoin.");break}}
-    analysing=false;render();
-  }
-  renderNew();generate();scrollTo({top:0});
+  render();tab("looks");generate();renderNew();scrollTo({top:0});
 }
 function renderNew(){
   const box=$("newBox");
   if(!newly.length){box.hidden=true;return}
   box.hidden=false;
-  if(analysing){box.innerHTML=`<p class="newT">Claude analyse ${newly.length>1?"tes vêtements":"ton vêtement"}…</p>`+newly.map(it=>`<div class="newI"><img src="${src(it)}" alt=""><div class="meta">Reconnaissance du type, des couleurs et du style…</div></div>`).join("");return}
   box.innerHTML=`<p class="newT">${newly.length>1?newly.length+" vêtements ajoutés":"Ajouté à ta garde-robe"}${anchor?" · tenues avec cette pièce":""}</p>`+newly.map(it=>`<div class="newI"><img src="${src(it)}" alt=""><div><b>${esc(it.nom)}</b><div class="meta">Pas le bon type ? Touche le bon :</div><div class="chips">${CATS.map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nc="${k}" aria-pressed="${it.cat===k}">${esc(l.split(" /")[0])}</button>`).join("")}</div></div></div>`).join("")+(anchor?`<button type="button" class="chip" id="allLooks">Tenues avec toute ma garde-robe</button>`:"");
 }
 $("newBox").addEventListener("click",async e=>{
@@ -300,24 +293,8 @@ function tipFor(ps){const t=[...TIPS.base];
   if(ps.some(p=>p.cat==="chapeau"))t.push("Le chapeau ou la casquette termine la silhouette : garde le reste simple.");if(ps.some(p=>p.cat==="robe"))t.push(...TIPS.robe,...TIPS.robe);if(ps.some(p=>p.cat==="haut")&&ps.some(p=>p.cat==="bas"))t.push(...TIPS.hautbas,...TIPS.hautbas);if(ps.some(p=>p.cat==="veste"))t.push(...TIPS.veste);if(ps.some(p=>p.cat==="chaussures"))t.push(...TIPS.chaussures);return pick(t)}
 const TITLES={"Quotidien":"au quotidien","Travail":"pour le bureau","Soirée":"pour la soirée","Rendez-vous":"pour un rendez-vous","Week-end détente":"du week-end","Sport":"sport","Événement chic":"chic"};
 
-let genRun=0;
-async function generate(){
+function generate(){
   const occ=OCC.find(o=>o[0]===$("occ").value)||OCC[0],meteo=$("meteo").value,n=+$("count").value;
-  say("");
-  const hasBase=items.some(i=>i.cat==="robe")||(items.some(i=>i.cat==="haut"||i.cat==="body")&&items.some(i=>i.cat==="bas"));
-  if(aiKey()&&hasBase){
-    const run=++genRun;
-    $("genBtn").disabled=true;$("looks").innerHTML='<div class="empty"><h2>Claude compose tes tenues…</h2><p>Il compare les couleurs, les styles et l\'occasion. Ça prend quelques secondes.</p></div>';
-    try{
-      const r=await aiLooks(occ,meteo,n);if(run!==genRun)return;
-      $("genBtn").disabled=false;
-      if(r.looks.length){looks=r.looks;say(r.manque?"Idée d'achat : "+r.manque:"");renderLooks();$("genBtn").textContent="Créer d'autres tenues";return}
-      say("Claude n'a pas trouvé de tenue réussie ; voici celles des règles de style.");
-    }catch(e){if(run!==genRun)return;$("genBtn").disabled=false;say((e.message||"Claude ne répond pas.")+" Tenues créées avec les règles de style.")}
-  }
-  generateRules(occ,meteo,n);
-}
-function generateRules(occ,meteo,n){
   const by=c=>items.filter(i=>i.cat===c);
   const near=list=>list.filter(p=>(p.level>=occ[1]-1&&p.level<=occ[2]+1));
   const byTop=()=>[...by("haut"),...by("body")];
@@ -353,104 +330,11 @@ function generateRules(occ,meteo,n){
   const seen={},ALT=["Neutre et efficace","Sobre et soigné","Intemporel","Simple et juste","Classique revisité"];
   const ttl=t=>{t=t||"Tenue";seen[t]=(seen[t]||0)+1;return seen[t]===1?t:t==="Base neutre"?ALT[(seen[t]-2)%ALT.length]:t+" · version "+seen[t]};
   looks=chosen.map(c=>({id:uid(),pieces:c.ps.map(p=>p.id),titre:ttl(c.title)+" "+TITLES[occ[0]],pourquoi:c.why.slice(0,2).join(" "),astuce:tipFor(c.ps),occ:occ[0]}));
+  say("");
   if(!looks.length){$("looks").innerHTML=`<div class="empty"><h2>Pas de tenue réussie possible</h2><p>Avec tes pièces actuelles, rien ne colle assez bien pour cette occasion. Ajoute des basiques neutres (jean, t-shirt blanc, pull gris, baskets blanches) ou change d'occasion.</p></div>`;return}
   if(looks.length<n&&!anchor)say(`Seulement ${looks.length} tenue${looks.length>1?"s":""} vraiment réussie${looks.length>1?"s":""} avec tes pièces actuelles. Des basiques neutres (jean, t-shirt blanc, pull gris, baskets blanches) en débloqueraient d'autres.`);
   renderLooks();$("genBtn").textContent="Créer d'autres tenues";
 }
-
-/* ================= IA Claude (clé API de l'utilisateur) ================= */
-const AI_KEY="gr-claude-key",MODEL="claude-opus-5-5";
-const aiKey=()=>{try{return localStorage.getItem(AI_KEY)||""}catch(e){return ""}};
-let sdkP=null;
-const sdk=()=>sdkP||(sdkP=import("./vendor/anthropic-sdk.js").then(m=>m.Anthropic).catch(e=>{sdkP=null;throw e}));
-async function askClaude(content,schema,effort,maxTokens){
-  const Anthropic=await sdk();
-  const client=new Anthropic({apiKey:aiKey(),dangerouslyAllowBrowser:true});
-  try{
-    const r=await client.beta.messages.create({
-      model:MODEL,max_tokens:maxTokens,
-      betas:["server-side-fallback-2026-07-01"],fallbacks:"default",
-      output_config:{effort,format:{type:"json_schema",schema}},
-      messages:[{role:"user",content}],
-    });
-    if(r.stop_reason==="refusal")throw new Error("Claude a refusé cette demande.");
-    if(r.stop_reason==="max_tokens")throw new Error("La réponse de Claude a été coupée.");
-    const t=r.content.filter(b=>b.type==="text").map(b=>b.text).join("");
-    return JSON.parse(t);
-  }catch(e){
-    if(e instanceof Anthropic.AuthenticationError||e instanceof Anthropic.PermissionDeniedError)throw new Error("Clé API refusée : vérifie-la dans « IA Claude ».");
-    if(e instanceof Anthropic.RateLimitError)throw new Error("Trop de demandes à Claude, ou crédit épuisé : réessaie plus tard.");
-    if(e instanceof Anthropic.BadRequestError)throw new Error("Demande refusée par l'API ("+(e.message||"").slice(0,120)+").");
-    if(e instanceof Anthropic.APIConnectionError)throw new Error("Pas de connexion à Claude (hors ligne ?).");
-    if(e instanceof Anthropic.APIError)throw new Error("Erreur de Claude ("+(e.status||"?")+").");
-    throw e;
-  }
-}
-const S=(t,extra)=>({type:t,...extra});
-const ITEM_SCHEMA={type:"object",additionalProperties:false,required:["categorie","nom","couleurs","motif","style","chaleur"],properties:{
-  categorie:S("string",{enum:ORDER}),nom:S("string"),couleurs:S("array",{items:S("string")}),
-  motif:S("string",{enum:["uni","motif"]}),style:S("integer",{enum:[1,2,3,4]}),chaleur:S("integer",{enum:[1,2,3]})}};
-async function aiAnalyse(it){
-  const data=(await b64(it.photo)).split(",")[1];
-  const r=await askClaude([
-    {type:"image",source:{type:"base64",media_type:"image/jpeg",data}},
-    {type:"text",text:`Tu es styliste. Identifie le vêtement ou l'accessoire principal de la photo.
-- categorie : ${CATS.map(([k,l])=>k+" = "+l).join(" ; ")}. Un t-shirt, chemise, pull, sweat ou top = haut. Blazer, veste, manteau, doudoune = veste. Collier, bague, montre, boucles = bijou. Ceinture, écharpe, lunettes = accessoire. Soutien-gorge, culotte, caleçon, chaussettes = sousvet.
-- nom : court et précis en français, ex. « Chemise oxford bleu ciel », « Baskets blanches en cuir ».
-- couleurs : 1 à 3 couleurs réelles du vêtement (pas du fond), en hexadécimal #rrggbb, la principale d'abord.
-- motif : uni ou motif (rayures, carreaux, imprimé, logo visible…).
-- style : 1 sport, 2 décontracté, 3 intermédiaire (smart casual), 4 habillé.
-- chaleur : 1 léger (été), 2 moyen, 3 chaud (hiver).`}],ITEM_SCHEMA,"low",4000);
-  const cols=(r.couleurs||[]).filter(c=>/^#[0-9a-f]{6}$/i.test(c)).slice(0,3);
-  Object.assign(it,{cat:ORDER.includes(r.categorie)?r.categorie:it.cat,colors:cols.length?cols:it.colors,motif:r.motif==="motif"?"motif":"uni",
-    level:[1,2,3,4].includes(r.style)?r.style:it.level,warm:[1,2,3].includes(r.chaleur)?r.chaleur:it.warm,nom:String(r.nom||"").slice(0,60)||it.nom,ai:1});
-}
-const LOOKS_SCHEMA={type:"object",additionalProperties:false,required:["tenues","manque"],properties:{
-  tenues:S("array",{items:{type:"object",additionalProperties:false,required:["titre","pieces","pourquoi","astuce"],properties:{
-    titre:S("string"),pieces:S("array",{items:S("string")}),pourquoi:S("string"),astuce:S("string")}}}),
-  manque:S("string")}};
-async function aiLooks(occ,meteo,n){
-  const short=new Map(),back=new Map();
-  items.forEach((it,i)=>{short.set(it.id,"p"+(i+1));back.set("p"+(i+1),it)});
-  const list=items.map(it=>({id:short.get(it.id),nom:it.nom,type:CATN[it.cat],couleurs:it.colors.map(c=>nameOf(c).n),motif:it.motif,style:LEVELS.find(l=>l[0]===it.level)?.[1],chaleur:WARM.find(w=>w[0]===it.warm)?.[1]}));
-  const anc=anchor&&short.get(anchor);
-  const met=$("meteo").selectedOptions[0].textContent;
-  const r=await askClaude(`Tu es un styliste exigeant. Voici la garde-robe (JSON) :
-${JSON.stringify(list)}
-
-Compose ${n} tenues différentes pour l'occasion « ${occ[0]} », météo « ${met} ».${anc?`
-CHAQUE tenue doit inclure la pièce ${anc}.`:""}
-Règles :
-- N'utilise que les id de la liste. Base : (un haut ou un body + un bas) OU une robe. Ajoute des chaussures s'il y en a. Une veste ou un manteau si froid ou pluie, ou si ça sublime la tenue ; jamais par forte chaleur.
-- Finitions (chapeau/casquette, sac, bijou, autre accessoire) seulement si elles améliorent la tenue et collent à l'occasion (pas de casquette pour une soirée chic). Au plus une pièce de chaque type.
-- Sous-vêtement : s'il y en a, ajoute celui qui convient sous la tenue (couleur chair sous un haut clair ou fin, jamais noir sous du blanc).
-- Harmonie : 3 couleurs maximum, appuie-toi sur les neutres, une seule pièce forte ou à motif, pas de motifs qui se battent. Styles proches entre les pièces, adaptés à l'occasion et à la météo. Silhouette équilibrée.
-- Tenues variées entre elles ; si la garde-robe ne permet pas ${n} bonnes tenues, donne-en moins plutôt que des tenues ratées.
-- titre : nom court et évocateur. pourquoi : 1 à 2 phrases. astuce : un conseil concret (rentrer le haut, retrousser, etc.). manque : une pièce qui enrichirait la garde-robe, ou "".`,LOOKS_SCHEMA,"medium",16000);
-  const looks=[];
-  for(const t of r.tenues||[]){
-    const ps=[...new Set(t.pieces||[])].map(id=>back.get(id)).filter(Boolean);
-    const hasBase=ps.some(p=>p.cat==="robe")||(ps.some(p=>p.cat==="haut"||p.cat==="body")&&ps.some(p=>p.cat==="bas"));
-    if(!hasBase)continue;
-    looks.push({id:uid(),pieces:ps.map(p=>p.id),titre:String(t.titre||"Tenue").slice(0,70),pourquoi:String(t.pourquoi||"").slice(0,400),astuce:String(t.astuce||"").slice(0,300),occ:occ[0],ai:1});
-  }
-  return {looks,manque:String(r.manque||"").slice(0,200)};
-}
-function aiUI(){
-  const k=aiKey();$("aiState").textContent=k?"· activée":"· désactivée";
-  $("aiKey").value="";$("aiKey").placeholder=k?"Clé enregistrée (…"+k.slice(-4)+")":"sk-ant-…";
-}
-$("aiSave").onclick=()=>{const v=$("aiKey").value.trim();if(!v){$("aiMsg").textContent="Colle ta clé dans le champ.";return}
-  try{localStorage.setItem(AI_KEY,v);$("aiMsg").textContent="Clé enregistrée. Touche « Tester » pour vérifier."}catch(e){$("aiMsg").textContent="Impossible d'enregistrer la clé sur ce téléphone."}aiUI()};
-$("aiDel").onclick=()=>{try{localStorage.removeItem(AI_KEY)}catch(e){}$("aiMsg").textContent="Clé retirée : l'appli utilise ses règles de style.";aiUI()};
-$("aiTest").onclick=async()=>{
-  if(!aiKey()){$("aiMsg").textContent="Enregistre d'abord une clé.";return}
-  $("aiTest").disabled=true;$("aiMsg").textContent="Test en cours…";
-  try{await askClaude("Réponds ok.",{type:"object",additionalProperties:false,required:["ok"],properties:{ok:S("boolean")}},"low",1000);$("aiMsg").textContent="Ça marche : Claude est connecté."}
-  catch(e){$("aiMsg").textContent=e.message||"Le test a échoué."}
-  $("aiTest").disabled=false;
-};
-aiUI();
 
 /* ================= Affichage ================= */
 function card(it){
