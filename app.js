@@ -423,6 +423,8 @@ async function load(){
   render();
 }
 try{const t=localStorage.getItem("gr-tab");if(t)tab(t)}catch(e){}
+// Ancienne version avec IA : on efface la clé API restée sur le téléphone.
+try{localStorage.removeItem("gr-claude-key")}catch(e){}
 load();
 if("serviceWorker" in navigator)addEventListener("load",()=>navigator.serviceWorker.register("sw.js").catch(()=>{}));
 }
