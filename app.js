@@ -196,6 +196,83 @@ function predict(f,guess){
   return best?best[0]:guess;
 }
 
+/* ================= IA gratuite sur le téléphone ================= */
+const AI_ON="gr-ai-on";
+const aiOn=()=>{try{return localStorage.getItem(AI_ON)==="1"}catch(e){return false}};
+let worker=null,aiState="off",aiLabels=null,loadP=null,reqN=0;const pend=new Map(),prog={};
+function aiWorker(){
+  if(worker)return worker;
+  worker=new Worker("ai-worker.js",{type:"module"});
+  worker.onmessage=e=>{const m=e.data;
+    if(m.type==="progress"){if(m.p.file&&m.p.total){prog[m.p.file]=[m.p.loaded||0,m.p.total]}aiUI()}
+    else if(m.type==="ready"){aiState="ready";pend.get("load")?.ok();pend.delete("load");aiUI()}
+    else if(m.type==="emb"){pend.get(m.id)?.ok(m.emb);pend.delete(m.id)}
+    else if(m.type==="error"){const k=m.id??"load";pend.get(k)?.ko(new Error(m.msg));pend.delete(k);if(k==="load"){aiState="error";aiUI()}}};
+  worker.onerror=()=>{aiState="error";for(const [,p] of pend)p.ko(new Error("IA indisponible"));pend.clear();worker=null;loadP=null;aiUI()};
+  return worker;
+}
+function aiLoad(){
+  if(aiState==="ready")return Promise.resolve();
+  if(loadP)return loadP;
+  aiState="loading";aiUI();
+  loadP=Promise.all([
+    aiLabels?null:fetch("ai-labels.json").then(r=>r.json()).then(j=>{aiLabels=j}),
+    new Promise((ok,ko)=>{pend.set("load",{ok,ko});aiWorker().postMessage({type:"load"})})
+  ]).catch(e=>{loadP=null;aiState="error";aiUI();throw e});
+  return loadP;
+}
+async function aiEmbed(blob){await aiLoad();const id=++reqN;return new Promise((ok,ko)=>{pend.set(id,{ok,ko});worker.postMessage({type:"embed",id,blob})})}
+const dotp=(a,b)=>{let s=0;for(let i=0;i<a.length;i++)s+=a[i]*b[i];return s};
+// Classe une empreinte : d'abord les vêtements que tu as corrigés (apprentissage), sinon les descriptions.
+function aiClassify(emb,selfId){
+  const near=items.filter(i=>i.manual&&Array.isArray(i.emb)&&i.id!==selfId).map(i=>({i,c:dotp(emb,i.emb)})).sort((a,b)=>b.c-a.c)[0];
+  const sc=aiLabels.classes.map(c=>({c,s:dotp(emb,c.e)})).sort((a,b)=>b.s-a.s);
+  let cat=sc[0].c.cat,sub=sc[0].c.sub;
+  if(near&&near.c>=.9){cat=near.i.cat;sub=near.i.sub}
+  const at={};
+  for(const [k,l] of Object.entries(aiLabels.attrs)){const r=l.map(x=>({v:x.v,s:dotp(emb,x.e)})).sort((a,b)=>b.s-a.s);if(r[0].s-r[1].s>.004)at[k]=r[0].v}
+  return {cat,sub,at};
+}
+async function aiAnalyse(it){
+  const emb=await aiEmbed(it.photo);
+  it.emb=emb.map(x=>Math.round(x*1e4)/1e4);
+  if(it.manual)return;
+  const auto=!it.nom||it.nom===autoName(it);
+  const r=aiClassify(it.emb,it.id);
+  it.cat=r.cat;it.level=2;it.warm=it.cat==="veste"?3:2;applySub(it,r.sub);
+  if(r.at.level&&!it.sub)it.level=r.at.level;
+  if(r.at.warm&&(!it.sub||it.cat==="haut"))it.warm=r.at.warm;
+  if(r.at.motif)it.motif=r.at.motif;
+  it.ai=1;if(auto)it.nom=autoName(it);
+}
+function aiUI(){
+  const st=$("aiState"),btn=$("aiBtn"),re=$("aiRe"),bar=$("aiProg"),msg=$("aiMsg");if(!st)return;
+  const files=Object.values(prog),tot=files.reduce((a,f)=>a+f[1],0),got=files.reduce((a,f)=>a+f[0],0);
+  st.textContent=aiOn()?(aiState==="ready"?"· activée":aiState==="loading"?"· chargement…":aiState==="error"?"· erreur":"· activée"):"· désactivée";
+  btn.hidden=aiOn()&&aiState!=="error";btn.textContent=aiState==="error"?"Réessayer":"Activer l'IA gratuite";
+  re.hidden=!(aiOn()&&aiState==="ready")||!items.length;
+  $("aiOff").hidden=!aiOn();
+  bar.hidden=aiState!=="loading";if(tot)bar.firstElementChild.style.width=Math.round(got/tot*100)+"%";
+  if(aiState==="loading")msg.textContent=tot?`Téléchargement : ${Math.round(got/1e6)} / ${Math.round(tot/1e6)} Mo`:"Préparation…";
+  else if(aiState==="error")msg.textContent="Le chargement a échoué (connexion ?). Réessaie, de préférence en Wi-Fi.";
+  else if(aiState==="ready")msg.textContent="L'IA reconnaît tes vêtements directement sur le téléphone, gratuitement, même hors ligne.";
+  else msg.textContent="";
+}
+async function aiEnable(){
+  try{localStorage.setItem(AI_ON,"1")}catch(e){}
+  try{await aiLoad();say("IA activée : tes prochaines photos seront reconnues par l'IA.")}catch(e){say("Le téléchargement de l'IA a échoué. Réessaie, de préférence en Wi-Fi.")}
+}
+async function aiReanalyse(){
+  const todo=items.filter(i=>i.photo);$("aiRe").disabled=true;let n=0,changed=0;
+  for(const it of todo){
+    $("aiMsg").textContent=`Analyse ${++n} / ${todo.length}…`;
+    const before=it.cat+"/"+(it.sub||"");
+    try{await aiAnalyse(it);await put("items",it);if(before!==it.cat+"/"+(it.sub||""))changed++}catch(e){$("aiMsg").textContent="Analyse interrompue : "+e.message;break}
+  }
+  $("aiRe").disabled=false;render();aiUI();
+  say(`Garde-robe réanalysée : ${changed} vêtement${changed>1?"s":""} reclassé${changed>1?"s":""}. Ceux que tu avais corrigés n'ont pas été touchés.`);
+}
+
 /* ================= Fiche vêtement (ajout / modification) ================= */
 let queue=[],editing=null,draft=null;
 function chips(el,list,val,multi){
@@ -231,7 +308,7 @@ $("dlg").addEventListener("click",e=>{
   drawSheet();
 });
 $("dlg").addEventListener("change",e=>{const i=e.target.dataset.i;if(i===undefined||!draft)return;draft.colors[+i]=e.target.value;drawSheet()});
-let newly=[];
+let newly=[],analysing=false;
 async function addFiles(list){
   const fs=[...list].filter(f=>f.type.startsWith("image/")||/\.(jpe?g|png|webp|heic|heif)$/i.test(f.name));
   if(!fs.length)return;
@@ -249,19 +326,29 @@ async function addFiles(list){
   say(added.length<fs.length?"Une photo n'a pas pu être lue. Essaie avec une photo JPEG ou PNG.":"");
   if(!added.length)return;
   newly=added;anchor=added.length===1?added[0].id:null;$("anchorNote").hidden=true;
-  render();tab("looks");generate();renderNew();scrollTo({top:0});
+  render();tab("looks");scrollTo({top:0});
+  if(aiOn()){
+    analysing=true;renderNew();$("looks").innerHTML="";
+    for(const it of added){try{await aiAnalyse(it);await put("items",it)}catch(e){say("L'IA n'a pas pu analyser la photo ("+e.message+") : type deviné d'après la forme.");break}}
+    analysing=false;render();
+  }
+  renderNew();generate();
 }
 function renderNew(){
   const box=$("newBox");
   if(!newly.length){box.hidden=true;return}
   box.hidden=false;
-  box.innerHTML=`<p class="newT">${newly.length>1?newly.length+" vêtements ajoutés":"Ajouté à ta garde-robe"}${anchor?" · tenues avec cette pièce":""}</p>`+newly.map(it=>`<div class="newI"><img src="${src(it)}" alt=""><div><b>${esc(it.nom)}</b><div class="meta">Pas le bon type ? Touche le bon :</div><div class="chips">${CATS.map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nc="${k}" aria-pressed="${it.cat===k}">${esc(l.split(" /")[0])}</button>`).join("")}</div>${SUB[it.cat]?`<div class="meta" style="margin-top:8px">Plus précisément :</div><div class="chips">${SUB[it.cat].map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nsub="${k}" aria-pressed="${it.sub===k}">${esc(l)}</button>`).join("")}</div>`:""}</div></div>`).join("")+(anchor?`<button type="button" class="chip" id="allLooks">Tenues avec toute ma garde-robe</button>`:"");
+  if(analysing){box.innerHTML=`<p class="newT">L'IA reconnaît ${newly.length>1?"tes vêtements":"ton vêtement"}…</p>`+newly.map(it=>`<div class="newI"><img src="${src(it)}" alt=""><div class="meta">${aiState==="ready"?"Analyse en cours…":"Chargement de l'IA…"}</div></div>`).join("");return}
+  const invite=!aiOn()?`<div class="invite"><b>Pour une reconnaissance bien plus fiable</b><span class="meta">Active l'IA gratuite : elle tourne sur ton téléphone, sans compte. Environ 90 Mo à télécharger une seule fois, de préférence en Wi-Fi.</span><button type="button" class="btn" id="aiInvite">Activer l'IA gratuite</button></div>`:"";
+  box.innerHTML=invite+`<p class="newT">${newly.length>1?newly.length+" vêtements ajoutés":"Ajouté à ta garde-robe"}${anchor?" · tenues avec cette pièce":""}</p>`+newly.map(it=>`<div class="newI"><img src="${src(it)}" alt=""><div><b>${esc(it.nom)}</b><div class="meta">Pas le bon type ? Touche le bon :</div><div class="chips">${CATS.map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nc="${k}" aria-pressed="${it.cat===k}">${esc(l.split(" /")[0])}</button>`).join("")}</div>${SUB[it.cat]?`<div class="meta" style="margin-top:8px">Plus précisément :</div><div class="chips">${SUB[it.cat].map(([k,l])=>`<button type="button" class="chip sm" data-nid="${esc(it.id)}" data-nsub="${k}" aria-pressed="${it.sub===k}">${esc(l)}</button>`).join("")}</div>`:""}</div></div>`).join("")+(anchor?`<button type="button" class="chip" id="allLooks">Tenues avec toute ma garde-robe</button>`:"");
 }
 $("newBox").addEventListener("click",async e=>{
   if(e.target.id==="allLooks"){anchor=null;newly=[];renderNew();generate();return}
+  if(e.target.id==="aiInvite"){e.target.disabled=true;e.target.textContent="Téléchargement…";tab("closet");$("aiBox").open=true;$("aiBox").scrollIntoView({block:"center"});await aiEnable();return}
   const b=e.target.closest("[data-nc],[data-nsub]");if(!b)return;
   const it=items.find(i=>i.id===b.dataset.nid);if(!it)return;
   const auto=it.nom===autoName(it);
+  it.manual=1;
   if(b.dataset.nsub){applySub(it,b.dataset.nsub)}
   else{it.cat=b.dataset.nc;it.warm=it.cat==="veste"?3:2;it.level=2;applySub(it,SUB[it.cat]?predictSub(it.cat,it.shape,it.colors[0],guessSub(it.cat,it.shape,it.colors[0])):null)}
   if(auto)it.nom=autoName(it);
@@ -280,6 +367,7 @@ async function nextInQueue(){
 $("dlgForm").addEventListener("submit",async e=>{
   e.preventDefault();if(!draft||!draft.cat)return;
   const {_url,...it}=draft;it.nom=$("dName").value.trim().slice(0,60)||autoName(draft);
+  const old=items.find(x=>x.id===it.id);if(old&&(old.cat!==it.cat||old.sub!==it.sub))it.manual=1;
   try{await put("items",it)}catch(err){say("Impossible d'enregistrer : la mémoire du téléphone est peut-être pleine.");return}
   const i=items.findIndex(x=>x.id===it.id);if(i>=0)items[i]=it;else items.unshift(it);
   if(_url){urls.set(it.id,_url)}
@@ -454,6 +542,7 @@ function render(){
   $("filters").innerHTML=items.length?[["tout","Tout"],...CATS.filter(c=>cnt[c[0]]).map(([k])=>[k,CATP[k]])].map(([k,l])=>`<button class="chip" data-f="${k}" aria-pressed="${filter===k}">${l}${k!=="tout"?" "+cnt[k]:""}</button>`).join(""):"";
   $("grid").innerHTML=items.filter(i=>filter==="tout"||i.cat===filter).sort((a,b)=>ORDER.indexOf(a.cat)-ORDER.indexOf(b.cat)||b.added-a.added).map(card).join("");
   $("empty").hidden=items.length>0;
+  aiUI();
   renderFavs();
 }
 const key=l=>[...l.pieces].sort().join("|");
@@ -533,6 +622,9 @@ async function load(){
   }
 }
 try{const t=localStorage.getItem("gr-tab");if(t)tab(t)}catch(e){}
+$("aiBtn").onclick=aiEnable;$("aiRe").onclick=aiReanalyse;
+$("aiOff").onclick=()=>{try{localStorage.removeItem(AI_ON)}catch(e){}if(worker){worker.terminate();worker=null}aiState="off";loadP=null;aiUI();say("IA désactivée : l'appli devine d'après la forme.")};
+aiUI();if(aiOn())aiLoad().catch(()=>{});
 // Ancienne version avec IA : on efface la clé API restée sur le téléphone.
 try{localStorage.removeItem("gr-claude-key")}catch(e){}
 load();

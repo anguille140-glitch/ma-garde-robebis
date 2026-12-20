@@ -75,3 +75,5 @@ legend{font-weight:700;padding:0;margin-bottom:6px}
 .chip.sm{min-height:36px;padding:6px 11px;font-size:14px}
 .controls.after{margin:22px 0 0}
 @media(max-width:600px){h1{font-size:30px}.sub{display:none}.top{padding-block:14px 10px;align-items:center}nav button{padding:8px 12px}}
+.prog{height:8px;border-radius:9px;background:var(--line);overflow:hidden;margin:10px 0}.prog i{display:block;height:100%;width:0;background:var(--acc);transition:width .3s}
+.invite{display:grid;gap:6px;background:var(--bg);border-radius:14px;padding:12px}.invite .btn{justify-self:start}

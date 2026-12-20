@@ -50,6 +50,17 @@
         <label class="btn ghost" for="file">Choisir dans la galerie</label>
       </div>
     </div>
+    <details class="tools" id="aiBox">
+      <summary>IA gratuite <span class="meta" id="aiState"></span></summary>
+      <p class="note">Une IA spécialisée dans la mode reconnaît tes vêtements (veste, chemise, débardeur, jean, legging, pantalon large…). Elle tourne directement sur ton téléphone : gratuite, sans compte, et tes photos ne sont envoyées nulle part. Environ 90 Mo à télécharger une seule fois, de préférence en Wi-Fi.</p>
+      <div class="prog" id="aiProg" hidden><i></i></div>
+      <div class="row">
+        <button class="btn" id="aiBtn" type="button">Activer l'IA gratuite</button>
+        <button class="btn ghost" id="aiRe" type="button" hidden>Réanalyser ma garde-robe</button>
+        <button class="btn ghost danger" id="aiOff" type="button" hidden>Désactiver</button>
+      </div>
+      <p class="note" id="aiMsg" role="status"></p>
+    </details>
     <details class="tools">
       <summary>Sauvegarde</summary>
       <p class="note">Tes vêtements sont gardés sur ce téléphone uniquement. Fais une sauvegarde de temps en temps pour ne rien perdre, ou pour les transférer sur un autre appareil.</p>
